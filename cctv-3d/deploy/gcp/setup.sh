@@ -69,8 +69,20 @@ done
 step "Build อิมเมจด้วย Cloud Build"
 gc artifacts repositories describe "$SERVICE" --location="$REGION" >/dev/null 2>&1 ||
   gc artifacts repositories create "$SERVICE" --repository-format=docker --location="$REGION"
+# service account เฉพาะงาน build: อ่านซอร์สในถัง build, เขียน log, push อิมเมจเข้า repo นี้เท่านั้น
+BUILD_SA="${SERVICE}-build@${PROJECT_ID}.iam.gserviceaccount.com"
+BUILD_BUCKET="gs://${PROJECT_ID}_${SERVICE}_build"
+gc iam service-accounts describe "$BUILD_SA" >/dev/null 2>&1 ||
+  gc iam service-accounts create "${SERVICE}-build" --display-name="CCTV 3D (Cloud Build)"
+gc storage buckets describe "$BUILD_BUCKET" >/dev/null 2>&1 ||
+  gc storage buckets create "$BUILD_BUCKET" --location="$REGION" --uniform-bucket-level-access --public-access-prevention
+gc storage buckets add-iam-policy-binding "$BUILD_BUCKET" --member="serviceAccount:$BUILD_SA" --role=roles/storage.objectAdmin >/dev/null
+gc artifacts repositories add-iam-policy-binding "$SERVICE" --location="$REGION" --member="serviceAccount:$BUILD_SA" --role=roles/artifactregistry.writer >/dev/null
+gc projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$BUILD_SA" --role=roles/logging.logWriter --condition=None >/dev/null
 TAG="$(date -u +%Y%m%d-%H%M%S)"
-gc builds submit ../../server --region="$REGION" --tag "${REPO}/app:${TAG}"
+gc builds submit ../../server --region="$REGION" --tag "${REPO}/app:${TAG}" \
+  --service-account="projects/${PROJECT_ID}/serviceAccounts/${BUILD_SA}" \
+  --gcs-source-staging-dir="${BUILD_BUCKET}/source" --gcs-log-dir="${BUILD_BUCKET}/logs"
 
 step "Deploy Cloud Run ($SERVICE)"
 ENV_FILE="$(mktemp)"
