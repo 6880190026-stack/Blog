@@ -80,10 +80,15 @@ class GcsStore {
     }
     return this.b;
   }
-  async init() {
-    const [exists] = await (await this.bucket()).exists();
-    if (!exists) throw new Error(`ไม่พบ bucket ${this.bucketName} — สร้างด้วย deploy/gcp/setup.sh ก่อน`);
+  // ตรวจด้วยการ list ไฟล์ 1 รายการ: ใช้สิทธิ์ระดับไฟล์ (roles/storage.objectUser) พอ ไม่ต้องมีสิทธิ์อ่านข้อมูลของ bucket
+  async probe() {
+    try { await (await this.bucket()).getFiles({ maxResults: 1, autoPaginate: false }); }
+    catch (e) {
+      if (e.code === 404) throw new Error(`ไม่พบ bucket ${this.bucketName} — สร้างด้วย deploy/gcp/setup.sh ก่อน`);
+      throw e;
+    }
   }
+  async init() { await this.probe(); }
   async put(key, body, contentType) {
     await (await this.bucket()).file(key).save(body, { contentType, resumable: false, preconditionOpts: { ifGenerationMatch: 0 } });
   }
@@ -92,7 +97,7 @@ class GcsStore {
     const [meta] = await f.getMetadata();
     return { stream: f.createReadStream(), size: Number(meta.size) };
   }
-  async health() { await (await this.bucket()).getMetadata(); }
+  async health() { await this.probe(); }
 }
 
 const DRIVERS = { fs: FsStore, s3: S3Store, gcs: GcsStore };
