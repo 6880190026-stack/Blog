@@ -10,6 +10,8 @@ const SAMPLE_URL = 'data/sample-site.json';
 const XLSX_SOURCES = [              // ลองไฟล์ในเครื่องก่อน (ใช้ออฟไลน์ในไซต์) แล้วค่อย CDN ทางการของ SheetJS
   'vendor/xlsx.full.min.js',
   'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js',
+  // สำรองเมื่อเข้า cdn.sheetjs.com ไม่ได้ (เช่นหน้าที่โฮสต์บน claude.ai) — รุ่นนี้มีช่องโหว่กับไฟล์ที่ถูกแต่งมา ใช้กับไฟล์ของหน่วยงานเองเท่านั้น
+  'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js',
 ];
 const COLORS = { on: 0x22c55e, off: 0xef4444, unk: 0x94a3b8, unreg: 0xa78bfa, rack: 0xf59e0b, cable: 0xfacc15, cone: 0x6cc4ff, review: 0xfbbf24 };
 
@@ -58,15 +60,26 @@ function log(msg, cls = '') {
 
 // ------------------------------------------------------------------ three.js
 const stage = $('stage');
-const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-renderer.setClearColor(0x0b1220);
-stage.appendChild(renderer.domElement);
+// เครื่องที่ปิด WebGL (เช่นปิดการเร่งกราฟิก) ยังใช้รายการ, Virtual Rack, คอนโซล และ Excel ได้ แค่ไม่มีภาพ 3 มิติ
+let renderer = null;
+try {
+  renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setClearColor(0x0b1220);
+} catch {
+  renderer = null;
+  const msg = document.createElement('div');
+  msg.className = 'nogl';
+  msg.textContent = 'เบราว์เซอร์นี้เปิด WebGL ไม่ได้ จึงแสดงผัง 3 มิติไม่ได้ ใช้รายการด้านซ้ายเพื่อดูสถานะ เปิด Virtual Rack และสั่งงานกล้องได้ตามปกติ (ลองเปิดการเร่งกราฟิกในการตั้งค่าเบราว์เซอร์)';
+  stage.appendChild(msg);
+}
+const canvasEl = renderer ? renderer.domElement : document.createElement('canvas');
+if (renderer) stage.appendChild(canvasEl);
 const scene = new THREE.Scene();
 scene.fog = new THREE.Fog(0x0b1220, 120, 260);
 const camera = new THREE.PerspectiveCamera(45, 1, 0.5, 1000);
 camera.position.set(55, 70, 75);
-const controls = new OrbitControls(camera, renderer.domElement);
+const controls = new OrbitControls(camera, canvasEl);
 controls.enableDamping = true;
 controls.target.set(0, 15, 0);
 controls.maxPolarAngle = Math.PI * 0.49;
@@ -86,9 +99,10 @@ let pickables = [];
 
 function resize() {
   const { clientWidth: w, clientHeight: h } = stage;
+  if (!renderer) return;
   renderer.setSize(w, h, false);
-  renderer.domElement.style.width = w + 'px';
-  renderer.domElement.style.height = h + 'px';
+  canvasEl.style.width = w + 'px';
+  canvasEl.style.height = h + 'px';
   camera.aspect = w / Math.max(h, 1);
   camera.updateProjectionMatrix();
 }
@@ -162,7 +176,7 @@ function buildScene() {
     plan.renderOrder = 1;
     g.add(plan);
     const url = state.planOverrides[f.plan_file] || (f.plan_file ? PLAN_DIR + f.plan_file : '');
-    if (url) {
+    if (url && renderer) {
       texLoader.load(url, (t) => {
         t.colorSpace = THREE.SRGBColorSpace;
         t.anisotropy = renderer.capabilities.getMaxAnisotropy();
@@ -475,7 +489,7 @@ function renderCameraPanel(name) {
     <div class="console">
       <button data-act="sync">SYNC TIME</button>
       <button data-act="reboot" class="danger">REBOOT CAMERA</button>
-      <button data-act="web">WEB CONSOLE ↗</button>
+      ${c.ip ? `<a class="btnlink" href="http://${esc(c.ip)}/" target="_blank" rel="noopener noreferrer">WEB CONSOLE ↗</a>` : '<button disabled>WEB CONSOLE</button>'}
       <button data-act="ping">RE-PING</button>
     </div>
     ${c.type === 'PTZ' ? `
@@ -503,7 +517,16 @@ function renderCameraPanel(name) {
     log(`ยืนยันตำแหน่ง ${name} แล้ว`, 'ok');
     refreshColors();
   });
-  body.querySelectorAll('[data-act]').forEach((b) => b.addEventListener('click', () => cameraAction(c, b.dataset.act)));
+  body.querySelectorAll('[data-act]').forEach((b) => b.addEventListener('click', () => {
+    // REBOOT ต้องกดยืนยันซ้ำภายใน 4 วินาที (ไม่ใช้ confirm() เพราะบางที่เปิดหน้าแบบ sandbox)
+    if (b.dataset.act === 'reboot' && !b.dataset.armed) {
+      b.dataset.armed = '1';
+      b.textContent = 'กดอีกครั้งเพื่อยืนยันรีบูต';
+      setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = 'REBOOT CAMERA'; } }, 4000);
+      return;
+    }
+    cameraAction(c, b.dataset.act);
+  }));
   body.querySelectorAll('[data-ptz]').forEach((b) => b.addEventListener('click', () => ptzAction(c, b.dataset.ptz)));
   body.querySelectorAll('[data-edit]').forEach((inp) => inp.addEventListener('input', () => {
     c[inp.dataset.edit] = Number(inp.value);
@@ -514,13 +537,7 @@ function renderCameraPanel(name) {
 }
 
 async function cameraAction(c, act) {
-  if (act === 'web') {
-    if (!c.ip) return log('กล้องนี้ยังไม่มี IP', 'warn');
-    window.open(`http://${c.ip}/`, '_blank', 'noopener');
-    return;
-  }
   if (act === 'ping') return rePing();
-  if (act === 'reboot' && !confirm(`รีบูตกล้อง ${c.camera_name}?`)) return;
   const label = act === 'sync' ? 'SYNC TIME' : 'REBOOT';
   try {
     if (state.gateway) await gatewayCall(`/api/cameras/${encodeURIComponent(c.ip)}/${act === 'sync' ? 'sync-time' : 'reboot'}`);
@@ -654,13 +671,13 @@ let down = null;     // {x, y, hit}
 let dragging = null; // {kind, id, dev, plane}
 
 function pick(ev) {
-  const rect = renderer.domElement.getBoundingClientRect();
+  const rect = canvasEl.getBoundingClientRect();
   ndc.set(((ev.clientX - rect.left) / rect.width) * 2 - 1, -((ev.clientY - rect.top) / rect.height) * 2 + 1);
   ray.setFromCamera(ndc, camera);
   const vis = pickables.filter((o) => o.parent?.visible);
   return ray.intersectObjects(vis, false)[0] || null;
 }
-renderer.domElement.addEventListener('pointerdown', (ev) => {
+canvasEl.addEventListener('pointerdown', (ev) => {
   const hit = pick(ev);
   down = { x: ev.clientX, y: ev.clientY, hit };
   if (state.edit && hit && ev.button === 0) {
@@ -668,10 +685,10 @@ renderer.domElement.addEventListener('pointerdown', (ev) => {
     const dev = kind === 'camera' ? state.site.cameras.find((c) => c.camera_name === id) : state.site.racks.find((r) => r.rack_id === id);
     dragging = { kind, id, dev, plane: new THREE.Plane(new THREE.Vector3(0, 1, 0), -floorY(dev.floor)) };
     controls.enabled = false;
-    renderer.domElement.setPointerCapture(ev.pointerId);
+    canvasEl.setPointerCapture(ev.pointerId);
   }
 });
-renderer.domElement.addEventListener('pointermove', (ev) => {
+canvasEl.addEventListener('pointermove', (ev) => {
   if (dragging) {
     pick(ev);
     const p = new THREE.Vector3();
@@ -696,13 +713,13 @@ renderer.domElement.addEventListener('pointermove', (ev) => {
     tip.style.left = ev.clientX - rect.left + 'px';
     tip.style.top = ev.clientY - rect.top + 'px';
     tip.hidden = false;
-    renderer.domElement.style.cursor = state.edit ? 'grab' : 'pointer';
+    canvasEl.style.cursor = state.edit ? 'grab' : 'pointer';
   } else {
     tip.hidden = true;
-    renderer.domElement.style.cursor = '';
+    canvasEl.style.cursor = '';
   }
 });
-renderer.domElement.addEventListener('pointerup', (ev) => {
+canvasEl.addEventListener('pointerup', (ev) => {
   if (dragging) {
     controls.enabled = true;
     if (dragging.moved) {
@@ -746,6 +763,7 @@ function animate(now) {
     if (state.status.cam[name] === 'off') o.dot.scale.setScalar(1 + blink * 0.5);
     else if (o.dot.scale.x !== 1) o.dot.scale.setScalar(1);
   }
+  if (!renderer) return;
   controls.update();
   renderer.render(scene, camera);
 }
@@ -875,9 +893,18 @@ async function exportExcel() {
     }
     const d = new Date();
     const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
-    XLSX.writeFile(wb, `device-register-${state.site.site?.code || 'site'}-${stamp}.xlsx`);
+    const filename = `device-register-${state.site.site?.code || 'site'}-${stamp}.xlsx`;
+    const downloads = await (window.claude?.use?.('downloads') ?? null);
+    if (downloads) {
+      // หน้าที่โฮสต์บน claude.ai ดาวน์โหลดตรงไม่ได้ ต้องส่งไฟล์ผ่าน capability downloads
+      const data = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+      try { await downloads.save({ filename, data }); }
+      catch (e) { log(`EXPORT EXCEL: ไม่ได้บันทึก (${e.code || e.message})`, e.code === 'declined' ? 'warn' : 'bad'); return; }
+    } else {
+      XLSX.writeFile(wb, filename);
+    }
     state.dirty = false;
-    log('EXPORT EXCEL: บันทึกไฟล์ทะเบียนที่อัปเดตแล้ว', 'ok');
+    log(`EXPORT EXCEL: บันทึก ${filename} แล้ว`, 'ok');
   } catch (e) {
     log(`EXPORT EXCEL ไม่สำเร็จ: ${e.message}`, 'bad');
   }
@@ -984,6 +1011,7 @@ function showDialog(html, buttons = []) {
 function openSettings() {
   showDialog(`<h2>ตั้งค่าการเชื่อมข้อมูลสด (ขั้นที่ 7)</h2>
     <p class="note">ใส่ URL ของ Gateway ในไซต์ (ดู resources/03-gateway-api.md) เว้นว่าง = โหมดจำลอง</p>
+    <p class="note">ใช้ได้เมื่อรันแอปนี้เองบนเครื่องในเครือข่ายเดียวกับ Gateway เวอร์ชันที่เปิดบน claude.ai เรียก Gateway ไม่ได้ ใช้ได้แค่โหมดจำลอง</p>
     <p><input type="url" id="gwUrl" placeholder="http://192.168.1.50:8080" value="${esc(state.gateway)}"></p>`, [['save', 'บันทึก']]);
   $('dialog').onclose = () => {
     $('dialog').onclose = null;
