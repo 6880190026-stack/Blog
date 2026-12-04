@@ -1,5 +1,7 @@
 # ติดตั้ง CCTV 3D Floor Monitor บนเซิร์ฟเวอร์ของหน่วยงาน
 
+ถ้าจะติดตั้งบน Google Cloud ดู [`gcp/README.md`](gcp/README.md) แทน
+
 ระบบนี้รันบนเครื่องของหน่วยงานทั้งหมด ภาพกล้อง ทะเบียนอุปกรณ์ และไฟล์ผังไม่ออกนอกเครือข่าย
 ไม่เรียกบริการภายนอก (three.js และไลบรารีทั้งหมดอยู่ในอิมเมจแล้ว)
 
@@ -85,6 +87,8 @@ cctv3d/
         └── registers/
             └── v2-20261204T045610Z.xlsx     ← ไฟล์ Excel ต้นฉบับที่ IMPORT
 ```
+
+ตั้ง `STORAGE_DRIVER=gcs` และ `GCS_BUCKET` เพื่อใช้ Google Cloud Storage ได้ด้วย
 
 ถ้าหน่วยงานมีระบบ S3 อยู่แล้ว (MinIO, Ceph, NetApp StorageGRID, Dell ECS ฯลฯ) ให้แก้ `S3_ENDPOINT`,
 `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET` ใน `.env` แล้วลบ service `objectstore` และ `depends_on` ของมันออกจาก

@@ -68,7 +68,37 @@ class FsStore {
   async health() { await fsp.access(this.root); }
 }
 
-export const store = config.storage.driver === 'fs' ? new FsStore(config.storage) : new S3Store(config.storage);
+// Google Cloud Storage: บน Cloud Run ใช้ service account ของบริการ ไม่ต้องมีคีย์
+// bucket ต้องสร้างไว้ก่อน (deploy/gcp/setup.sh) แอปมีสิทธิ์แค่อ่าน/เขียนไฟล์ ไม่มีสิทธิ์สร้างหรือลบ bucket
+class GcsStore {
+  constructor(o) { this.bucketName = o.bucket; this.apiEndpoint = o.endpoint; }
+  async bucket() {
+    if (!this.b) {
+      const { Storage } = await import('@google-cloud/storage');
+      const storage = new Storage(this.apiEndpoint ? { apiEndpoint: this.apiEndpoint } : {});
+      this.b = storage.bucket(this.bucketName);
+    }
+    return this.b;
+  }
+  async init() {
+    const [exists] = await (await this.bucket()).exists();
+    if (!exists) throw new Error(`ไม่พบ bucket ${this.bucketName} — สร้างด้วย deploy/gcp/setup.sh ก่อน`);
+  }
+  async put(key, body, contentType) {
+    await (await this.bucket()).file(key).save(body, { contentType, resumable: false, preconditionOpts: { ifGenerationMatch: 0 } });
+  }
+  async get(key) {
+    const f = (await this.bucket()).file(key);
+    const [meta] = await f.getMetadata();
+    return { stream: f.createReadStream(), size: Number(meta.size) };
+  }
+  async health() { await (await this.bucket()).getMetadata(); }
+}
+
+const DRIVERS = { fs: FsStore, s3: S3Store, gcs: GcsStore };
+const Driver = DRIVERS[config.storage.driver];
+if (!Driver) throw new Error(`STORAGE_DRIVER ต้องเป็น ${Object.keys(DRIVERS).join(', ')}`);
+export const store = new Driver(config.storage);
 
 export function toNodeStream(body) {
   if (body instanceof Readable) return body;

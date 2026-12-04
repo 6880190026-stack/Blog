@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# ติดตั้ง CCTV 3D Floor Monitor บน Google Cloud: Cloud Run + Cloud SQL (PostgreSQL 16) + Cloud Storage
+# รันซ้ำได้: ส่วนที่สร้างแล้วจะข้าม แล้ว build และ deploy เวอร์ชันใหม่
+#   cp config.env.example config.env && nano config.env
+#   gcloud auth login
+#   ./setup.sh
+set -euo pipefail
+cd "$(dirname "$0")"
+[ -f config.env ] || { echo "ไม่พบ config.env — คัดลอกจาก config.env.example แล้วแก้ค่า"; exit 1; }
+# shellcheck disable=SC1091
+. ./config.env
+: "${PROJECT_ID:?}" "${REGION:?}" "${SERVICE:?}" "${DB_INSTANCE:?}" "${DB_TIER:?}" "${BUCKET:?}" "${ADMIN_USERNAME:?}"
+
+gc() { gcloud --project "$PROJECT_ID" --quiet "$@"; }
+step() { printf '\n== %s\n' "$*"; }
+randpw() { head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c "${1:-32}"; }
+
+SA="${SERVICE}-run@${PROJECT_ID}.iam.gserviceaccount.com"
+REPO="${REGION}-docker.pkg.dev/${PROJECT_ID}/${SERVICE}"
+CONN="${PROJECT_ID}:${REGION}:${DB_INSTANCE}"
+
+step "เปิด API ที่ต้องใช้"
+gc services enable run.googleapis.com sqladmin.googleapis.com artifactregistry.googleapis.com \
+  cloudbuild.googleapis.com secretmanager.googleapis.com storage.googleapis.com iam.googleapis.com
+
+step "Service account ของแอป ($SA)"
+gc iam service-accounts describe "$SA" >/dev/null 2>&1 ||
+  gc iam service-accounts create "${SERVICE}-run" --display-name="CCTV 3D (Cloud Run)"
+gc projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$SA" --role=roles/cloudsql.client --condition=None >/dev/null
+
+step "ถังเก็บผังและไฟล์ Excel (gs://$BUCKET) แบบส่วนตัว เปิด versioning"
+if ! gc storage buckets describe "gs://$BUCKET" >/dev/null 2>&1; then
+  gc storage buckets create "gs://$BUCKET" --location="$REGION" --uniform-bucket-level-access --public-access-prevention
+fi
+gc storage buckets update "gs://$BUCKET" --versioning >/dev/null
+gc storage buckets add-iam-policy-binding "gs://$BUCKET" --member="serviceAccount:$SA" --role=roles/storage.objectUser >/dev/null
+
+step "Cloud SQL PostgreSQL 16 ($DB_INSTANCE) — ครั้งแรกใช้เวลาประมาณ 10 นาที"
+if ! gc sql instances describe "$DB_INSTANCE" >/dev/null 2>&1; then
+  gc sql instances create "$DB_INSTANCE" --database-version=POSTGRES_16 --edition=ENTERPRISE --tier="$DB_TIER" \
+    --region="$REGION" --storage-type=SSD --storage-size=10 --storage-auto-increase \
+    --backup-start-time=19:00 --enable-point-in-time-recovery --retained-backups-count=14
+fi
+gc sql databases describe cctv3d --instance="$DB_INSTANCE" >/dev/null 2>&1 ||
+  gc sql databases create cctv3d --instance="$DB_INSTANCE"
+
+secret_exists() { gc secrets describe "$1" >/dev/null 2>&1; }
+put_secret() { printf '%s' "$2" | gc secrets create "$1" --data-file=- --replication-policy=user-managed --locations="$REGION" >/dev/null; }
+
+step "ผู้ใช้ฐานข้อมูลและ secret"
+if ! secret_exists "${SERVICE}-database-url"; then
+  DB_PASS="$(randpw 32)"
+  if gc sql users list --instance="$DB_INSTANCE" --format='value(name)' | grep -qx cctv3d; then
+    gc sql users set-password cctv3d --instance="$DB_INSTANCE" --password="$DB_PASS"
+  else
+    gc sql users create cctv3d --instance="$DB_INSTANCE" --password="$DB_PASS"
+  fi
+  put_secret "${SERVICE}-database-url" "postgres://cctv3d:${DB_PASS}@/cctv3d?host=/cloudsql/${CONN}"
+fi
+NEW_ADMIN_PASS=""
+if ! secret_exists "${SERVICE}-admin-password"; then
+  NEW_ADMIN_PASS="$(randpw 20)"
+  put_secret "${SERVICE}-admin-password" "$NEW_ADMIN_PASS"
+fi
+for s in "${SERVICE}-database-url" "${SERVICE}-admin-password"; do
+  gc secrets add-iam-policy-binding "$s" --member="serviceAccount:$SA" --role=roles/secretmanager.secretAccessor >/dev/null
+done
+
+step "Build อิมเมจด้วย Cloud Build"
+gc artifacts repositories describe "$SERVICE" --location="$REGION" >/dev/null 2>&1 ||
+  gc artifacts repositories create "$SERVICE" --repository-format=docker --location="$REGION"
+TAG="$(date -u +%Y%m%d-%H%M%S)"
+gc builds submit ../../server --region="$REGION" --tag "${REPO}/app:${TAG}"
+
+step "Deploy Cloud Run ($SERVICE)"
+ENV_FILE="$(mktemp)"
+trap 'rm -f "$ENV_FILE"' EXIT
+cat > "$ENV_FILE" <<YAML
+NODE_ENV: production
+STORAGE_DRIVER: gcs
+GCS_BUCKET: "${BUCKET}"
+COOKIE_SECURE: "true"
+TRUST_PROXY: "1"
+ADMIN_USERNAME: "${ADMIN_USERNAME}"
+STREAM_ORIGINS: "${STREAM_ORIGINS:-}"
+YAML
+NET_ARGS=()
+if [ -n "${VPC_NETWORK:-}" ]; then
+  NET_ARGS=(--network="$VPC_NETWORK" --subnet="${VPC_SUBNET:?ตั้ง VPC_SUBNET ด้วย}" --vpc-egress=private-ranges-only)
+fi
+gc run deploy "$SERVICE" --region="$REGION" --image="${REPO}/app:${TAG}" \
+  --service-account="$SA" --add-cloudsql-instances="$CONN" \
+  --env-vars-file="$ENV_FILE" \
+  --set-secrets="DATABASE_URL=${SERVICE}-database-url:latest,ADMIN_PASSWORD=${SERVICE}-admin-password:latest" \
+  --cpu=1 --memory=1Gi --min-instances=0 --max-instances=4 --concurrency=80 --timeout=300 \
+  --allow-unauthenticated "${NET_ARGS[@]}"
+
+URL="$(gc run services describe "$SERVICE" --region="$REGION" --format='value(status.url)')"
+step "เสร็จแล้ว"
+echo "เปิดใช้งาน: $URL"
+if [ -n "$NEW_ADMIN_PASS" ]; then
+  echo "ผู้ดูแลคนแรก: ${ADMIN_USERNAME} / ${NEW_ADMIN_PASS}"
+  echo "จดไว้แล้วเปลี่ยนรหัสหลังเข้าระบบ (ดูซ้ำได้ด้วย: gcloud secrets versions access latest --secret=${SERVICE}-admin-password)"
+fi

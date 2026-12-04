@@ -5,11 +5,11 @@ const bool = (v, d) => (v === undefined || v === '' ? d : ['1', 'true', 'yes'].i
 export const config = {
   port: Number(env.PORT || 8080),
   databaseUrl: env.DATABASE_URL || 'postgres://cctv3d:cctv3d@localhost:5432/cctv3d',
-  // ถังเก็บข้อมูล: s3 (MinIO / AWS S3 / ที่รองรับ S3 API) หรือ fs (โฟลเดอร์ในเครื่อง สำหรับทดสอบหรือติดตั้งเล็ก)
+  // ถังเก็บข้อมูล: s3 (S3 API ทุกเจ้า), gcs (Google Cloud Storage) หรือ fs (โฟลเดอร์ในเครื่อง สำหรับทดสอบหรือติดตั้งเล็ก)
   storage: {
     driver: env.STORAGE_DRIVER || 's3',
-    bucket: env.S3_BUCKET || 'cctv3d',
-    endpoint: env.S3_ENDPOINT || undefined,
+    bucket: env.S3_BUCKET || env.GCS_BUCKET || 'cctv3d',
+    endpoint: env.S3_ENDPOINT || env.GCS_ENDPOINT || undefined,
     region: env.S3_REGION || 'us-east-1',
     accessKeyId: env.S3_ACCESS_KEY || '',
     secretAccessKey: env.S3_SECRET_KEY || '',

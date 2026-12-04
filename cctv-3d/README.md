@@ -5,7 +5,10 @@
 
 ## ใช้งานจริง (หลายจังหวัด หลายไซต์)
 
-`server/` + `deploy/` คือระบบสำหรับติดตั้งบนเซิร์ฟเวอร์ของหน่วยงานด้วย Docker Compose ดูวิธีติดตั้งที่ [`deploy/README.md`](deploy/README.md)
+`server/` + `deploy/` คือระบบใช้งานจริง ติดตั้งได้ 2 แบบ:
+
+- **Google Cloud** (Cloud Run + Cloud SQL + Cloud Storage) สคริปต์เดียว: [`deploy/gcp/README.md`](deploy/gcp/README.md)
+- **เซิร์ฟเวอร์ของหน่วยงาน** ด้วย Docker Compose: [`deploy/README.md`](deploy/README.md)
 
 - ล็อกอิน แยกสิทธิ์ ผู้ดูแล / ผู้ปฏิบัติงาน / ผู้ดู และจำกัดจังหวัดที่เห็นได้รายคน
 - เลือกจังหวัด → ไซต์ แต่ละไซต์มีผังรายชั้นของตัวเอง เก็บในถังเก็บข้อมูลแบบ S3 แยกโฟลเดอร์ `<จังหวัด>/<ไซต์>/plans/F<ชั้น>/`
@@ -20,6 +23,7 @@
 | `server/public/` | หน้าเว็บ (three.js อยู่ในเครื่อง ไม่โหลดจากอินเทอร์เน็ต) |
 | `server/test/` | ชุดทดสอบ API |
 | `deploy/` | `docker-compose.yml` (app + PostgreSQL + ถัง S3), `.env.example`, คู่มือติดตั้ง |
+| `deploy/gcp/` | `setup.sh` ติดตั้งบน Google Cloud, `config.env.example`, คู่มือ |
 
 ## มีอะไรบ้าง (ชุดตั้งต้นและแอปต้นแบบ)
 
