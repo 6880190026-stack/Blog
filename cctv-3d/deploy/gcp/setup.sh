@@ -76,7 +76,7 @@ gc iam service-accounts describe "$BUILD_SA" >/dev/null 2>&1 ||
   gc iam service-accounts create "${SERVICE}-build" --display-name="CCTV 3D (Cloud Build)"
 gc storage buckets describe "$BUILD_BUCKET" >/dev/null 2>&1 ||
   gc storage buckets create "$BUILD_BUCKET" --location="$REGION" --uniform-bucket-level-access --public-access-prevention
-gc storage buckets add-iam-policy-binding "$BUILD_BUCKET" --member="serviceAccount:$BUILD_SA" --role=roles/storage.objectAdmin >/dev/null
+gc storage buckets add-iam-policy-binding "$BUILD_BUCKET" --member="serviceAccount:$BUILD_SA" --role=roles/storage.admin >/dev/null
 gc artifacts repositories add-iam-policy-binding "$SERVICE" --location="$REGION" --member="serviceAccount:$BUILD_SA" --role=roles/artifactregistry.writer >/dev/null
 gc projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$BUILD_SA" --role=roles/logging.logWriter --condition=None >/dev/null
 TAG="$(date -u +%Y%m%d-%H%M%S)"
