@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CCTV 3D Floor Monitor</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- หน้าล็อกอิน -->
+  <section id="loginView" class="login" hidden>
+    <form id="loginForm" class="login-card">
+      <div class="brand"><span class="logo">◈</span><div class="title">CCTV 3D Floor Monitor</div></div>
+      <label>ชื่อผู้ใช้ <input id="loginUser" autocomplete="username" required></label>
+      <label>รหัสผ่าน <input id="loginPass" type="password" autocomplete="current-password" required></label>
+      <div class="alert bad" id="loginErr" hidden></div>
+      <button class="primary" type="submit">เข้าสู่ระบบ</button>
+      <p class="note">ภาพกล้องและข้อมูลอุปกรณ์อยู่ในเครือข่ายของหน่วยงานเท่านั้น</p>
+    </form>
+  </section>
+
+  <!-- เลือกจังหวัด / ไซต์ -->
+  <section id="pickView" class="pick" hidden>
+    <header class="topbar">
+      <div class="brand"><span class="logo">◈</span><div><div class="title">CCTV 3D Floor Monitor</div><div class="subtitle">เลือกจังหวัดและไซต์</div></div></div>
+      <div class="actions">
+        <span class="who" id="whoPick"></span>
+        <button id="btnUsers" data-role="superadmin">ผู้ใช้</button>
+        <button id="btnLogout2">ออกจากระบบ</button>
+      </div>
+    </header>
+    <div class="pick-body">
+      <aside class="provinces">
+        <input type="search" id="provSearch" placeholder="ค้นหาจังหวัด…">
+        <label class="toggle"><input type="checkbox" id="provOnlyUsed" checked> เฉพาะจังหวัดที่มีไซต์</label>
+        <div class="list" id="provList"></div>
+      </aside>
+      <section class="sites">
+        <div class="sites-h"><h2 id="sitesTitle">ไซต์ทั้งหมด</h2><button id="btnNewSite" class="primary" data-role="admin">+ เพิ่มไซต์</button></div>
+        <div id="siteCards" class="cards"></div>
+      </section>
+    </div>
+  </section>
+
+  <!-- หน้าจอ 3 มิติของไซต์ -->
+  <section id="siteView" class="siteview" hidden>
+    <header class="topbar">
+      <div class="brand">
+        <button id="btnBack" class="icon" title="กลับไปเลือกไซต์">←</button>
+        <div>
+          <div class="title" id="siteTitle">–</div>
+          <div class="subtitle" id="siteName">–</div>
+        </div>
+      </div>
+      <div class="stats" id="stats">
+        <div class="stat"><span class="k">กล้อง</span><span class="v" id="stTotal">0</span></div>
+        <div class="stat on"><span class="k">ON</span><span class="v" id="stOn">0</span></div>
+        <div class="stat off"><span class="k">OFF</span><span class="v" id="stOff">0</span></div>
+        <div class="stat"><span class="k">Racks</span><span class="v" id="stRacks">0</span></div>
+      </div>
+      <div class="actions">
+        <span class="mode" id="modeBadge">โหมดจำลอง</span>
+        <button id="btnPing" class="primary" data-role="operator">RE-PING</button>
+        <button id="btnImport" data-role="admin">IMPORT EXCEL</button>
+        <button id="btnExport">EXPORT EXCEL</button>
+        <button id="btnPlans" data-role="admin" title="ขั้นที่ 2: อัปโหลดผังรายชั้น">ผังรายชั้น</button>
+        <button id="btnDetect" data-role="admin" title="E2: นำเข้าผลที่ Gemini อ่านจากผัง">นำเข้าผลอ่านผัง</button>
+        <label class="toggle" data-role="admin" title="ขั้นที่ 6: ลากจุดและปรับทิศกล้อง">
+          <input type="checkbox" id="chkEdit"> โหมดแก้ไข
+        </label>
+        <button id="btnSave" class="primary" hidden>บันทึก</button>
+        <button id="btnHistory" title="เวอร์ชันทะเบียนและบันทึกการใช้งาน">ประวัติ</button>
+        <button id="btnSettings" class="icon" data-role="admin" title="ตั้งค่าไซต์ / Gateway">⚙</button>
+        <span class="who" id="whoSite"></span>
+        <button id="btnLogout" class="icon" title="ออกจากระบบ">⎋</button>
+      </div>
+      <input type="file" id="fileExcel" accept=".xlsx" hidden>
+    </header>
+
+    <main class="layout">
+      <aside class="left">
+        <input type="search" id="search" placeholder="ค้นหาชื่อ, IP, STK …">
+        <div class="floors" id="floorTabs"></div>
+        <div class="list" id="deviceList"></div>
+      </aside>
+
+      <section class="stage" id="stage">
+        <div class="hint" id="hint">ลากเพื่อหมุน · ล้อเมาส์เพื่อซูม · คลิกขวาลากเพื่อเลื่อน · คลิกจุดกล้องหรือตู้ Rack เพื่อดูรายละเอียด</div>
+        <div class="legend">
+          <span><i class="dot on"></i>กล้อง ONLINE</span>
+          <span><i class="dot off"></i>OFFLINE</span>
+          <span><i class="dot unk"></i>ไม่ทราบ / รีบูต</span>
+          <span><i class="cone"></i>มุมมอง</span>
+          <span><i class="box"></i>Rack</span>
+          <span><i class="line"></i>สาย LAN</span>
+        </div>
+        <div class="tooltip" id="tooltip" hidden></div>
+        <div class="lastping" id="lastPing">ยังไม่ได้ RE-PING</div>
+      </section>
+
+      <aside class="right" id="panel" hidden>
+        <button class="close" id="panelClose" aria-label="ปิด">×</button>
+        <div id="panelBody"></div>
+      </aside>
+    </main>
+
+    <footer class="log" id="log"></footer>
+  </section>
+
+  <dialog id="dialog">
+    <form method="dialog" id="dialogForm">
+      <div id="dialogBody"></div>
+      <menu id="dialogMenu"><button value="close">ปิด</button></menu>
+    </form>
+  </dialog>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,427 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import multer from 'multer';
+import { config } from './config.js';
+import { q, tx } from './db.js';
+import { store, keys, toNodeStream } from './storage.js';
+import {
+  loadUser, requireRole, csrfGuard, canSeeProvince, createSession, destroySession, verifyPassword, hashPassword,
+  checkPasswordPolicy, loginBlocked, loginFailed, loginOk,
+} from './auth.js';
+import { normalizeRegister, validateRegister, emptyRegister } from '../public/js/register.js';
+import { readRegisterXlsx, writeRegisterXlsx } from './excel.js';
+import * as gateway from './gateway.js';
+
+const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
+const SITE_CODE = /^[A-Za-z0-9][A-Za-z0-9_-]{1,39}$/;
+
+const httpError = (status, message, extra = {}) => Object.assign(new Error(message), { status, extra });
+const intParam = (v, name = 'id') => {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n <= 0) throw httpError(400, `${name} ไม่ถูกต้อง`);
+  return n;
+};
+
+async function audit(req, action, { siteId = null, target = '', detail = {} } = {}) {
+  await q('INSERT INTO audit_log (user_id, username, site_id, action, target, detail, ip) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+    [req.user?.id ?? null, req.user?.username ?? '', siteId, action, String(target).slice(0, 200), detail, req.ip || '']);
+}
+
+/** โหลดไซต์ที่ผู้ใช้มีสิทธิ์เห็น ไม่มีสิทธิ์ = 404 (ไม่บอกว่ามีอยู่) */
+async function getSite(req, idParam) {
+  const id = intParam(idParam);
+  const r = await q(`SELECT s.*, p.name AS province_name FROM sites s JOIN provinces p ON p.id=s.province_id
+                     WHERE s.id=$1 AND NOT s.archived`, [id]);
+  const site = r.rows[0];
+  if (!site || !canSeeProvince(req.user, site.province_id)) throw httpError(404, 'ไม่พบไซต์');
+  return site;
+}
+
+async function currentRegister(siteId, client = { query: q }) {
+  const r = await client.query('SELECT version, data, created_at FROM site_registers WHERE site_id=$1 ORDER BY version DESC LIMIT 1', [siteId]);
+  return r.rows[0] || null;
+}
+
+async function saveRegister(client, siteId, data, source, userId, objectKey = null, version = null) {
+  const v = version ?? ((await client.query('SELECT coalesce(max(version),0)+1 AS v FROM site_registers WHERE site_id=$1', [siteId])).rows[0].v);
+  await client.query('INSERT INTO site_registers (site_id, version, data, source, object_key, created_by) VALUES ($1,$2,$3,$4,$5,$6)',
+    [siteId, v, data, source, objectKey, userId]);
+  return v;
+}
+
+const publicSite = (s) => ({
+  id: s.id, code: s.code, name: s.name, address: s.address, province_id: s.province_id, province_name: s.province_name,
+  gateway_configured: !!s.gateway_url, gateway_url: s.gateway_url, has_gateway_token: !!s.gateway_token, created_at: s.created_at,
+});
+
+function sniffImage(buf, name) {
+  const head = buf.subarray(0, 512);
+  if (head[0] === 0x89 && head.toString('latin1', 1, 4) === 'PNG') return 'image/png';
+  if (head[0] === 0xff && head[1] === 0xd8) return 'image/jpeg';
+  if (head.toString('latin1', 0, 4) === 'RIFF' && head.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
+  const text = buf.subarray(0, 4096).toString('utf8');
+  if (/\.svg$/i.test(name) && /<svg[\s>]/i.test(text)) return 'image/svg+xml';
+  return null;
+}
+const isXlsx = (buf) => buf[0] === 0x50 && buf[1] === 0x4b; // zip
+
+function validateGatewayUrl(u) {
+  if (!u) return '';
+  let url;
+  try { url = new URL(u); } catch { throw httpError(400, 'gateway_url ไม่ถูกรูปแบบ'); }
+  if (!['http:', 'https:'].includes(url.protocol)) throw httpError(400, 'gateway_url ต้องเป็น http หรือ https');
+  return url.toString().replace(/\/+$/, '');
+}
+
+export function createApp() {
+  const app = express();
+  app.disable('x-powered-by');
+  if (config.trustProxy) app.set('trust proxy', config.trustProxy);
+
+  app.use((req, res, next) => {
+    res.set({
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'same-origin',
+      'X-Frame-Options': 'DENY',
+      'Content-Security-Policy': [
+        "default-src 'self'", "img-src 'self' data: blob:", "style-src 'self' 'unsafe-inline'", "script-src 'self'",
+        `frame-src 'self' ${config.streamOrigins}`.trim(), "connect-src 'self'", "object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'",
+      ].join('; '),
+    });
+    next();
+  });
+  app.use(express.json({ limit: '5mb' }));
+  app.use(loadUser);
+  app.use('/api', csrfGuard);
+
+  const planUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: config.maxPlanBytes, files: 1, fields: 5 } });
+  const excelUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: config.maxExcelBytes, files: 1, fields: 5 } });
+
+  // ---------------------------------------------------------------- สถานะระบบ
+  app.get('/api/health', async (_req, res) => {
+    const out = { db: false, storage: false };
+    try { await q('SELECT 1'); out.db = true; } catch { /* รายงานด้านล่าง */ }
+    try { await store.health(); out.storage = true; } catch { /* รายงานด้านล่าง */ }
+    res.status(out.db && out.storage ? 200 : 503).json(out);
+  });
+
+  // ---------------------------------------------------------------- ล็อกอิน
+  app.post('/api/auth/login', async (req, res) => {
+    const username = String(req.body?.username || '').trim();
+    const password = String(req.body?.password || '');
+    const key = `${req.ip}|${username.toLowerCase()}`;
+    if (loginBlocked(key)) return res.status(429).json({ error: 'ล็อกอินผิดหลายครั้ง กรุณารอ 15 นาที' });
+    const u = (await q('SELECT * FROM users WHERE lower(username)=lower($1) AND NOT disabled', [username])).rows[0];
+    if (!u || !(await verifyPassword(password, u.password_hash))) {
+      loginFailed(key);
+      await q("INSERT INTO audit_log (username, action, ip) VALUES ($1,'login_failed',$2)", [username.slice(0, 100), req.ip || '']);
+      return res.status(401).json({ error: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' });
+    }
+    loginOk(key);
+    await createSession(res, u.id);
+    req.user = u;
+    await audit(req, 'login');
+    res.json({ id: u.id, username: u.username, display_name: u.display_name, role: u.role });
+  });
+  app.post('/api/auth/logout', async (req, res) => { await destroySession(req, res); res.json({ ok: true }); });
+  app.get('/api/auth/me', requireRole('viewer'), (req, res) => res.json(req.user));
+  app.post('/api/auth/password', requireRole('viewer'), async (req, res) => {
+    const { current, next: pw } = req.body || {};
+    const u = (await q('SELECT password_hash FROM users WHERE id=$1', [req.user.id])).rows[0];
+    if (!(await verifyPassword(String(current || ''), u.password_hash))) throw httpError(400, 'รหัสผ่านเดิมไม่ถูกต้อง');
+    const bad = checkPasswordPolicy(pw);
+    if (bad) throw httpError(400, bad);
+    await q('UPDATE users SET password_hash=$1 WHERE id=$2', [await hashPassword(pw), req.user.id]);
+    await audit(req, 'password_changed');
+    res.json({ ok: true });
+  });
+
+  // ---------------------------------------------------------------- จังหวัด / ไซต์
+  app.get('/api/provinces', requireRole('viewer'), async (req, res) => {
+    const r = await q(`SELECT p.id, p.name, count(s.id)::int AS site_count FROM provinces p
+                       LEFT JOIN sites s ON s.province_id=p.id AND NOT s.archived
+                       GROUP BY p.id ORDER BY p.sort_order, p.name`);
+    res.json(r.rows.filter((p) => canSeeProvince(req.user, p.id)));
+  });
+
+  app.get('/api/sites', requireRole('viewer'), async (req, res) => {
+    const pid = req.query.province ? intParam(req.query.province, 'province') : null;
+    const r = await q(`SELECT s.*, p.name AS province_name,
+                         (SELECT jsonb_array_length(data->'cameras') FROM site_registers r WHERE r.site_id=s.id ORDER BY version DESC LIMIT 1) AS camera_count
+                       FROM sites s JOIN provinces p ON p.id=s.province_id
+                       WHERE NOT s.archived AND ($1::int IS NULL OR s.province_id=$1) ORDER BY p.sort_order, s.name`, [pid]);
+    res.json(r.rows.filter((s) => canSeeProvince(req.user, s.province_id)).map((s) => ({ ...publicSite(s), camera_count: s.camera_count ?? 0 })));
+  });
+
+  app.post('/api/sites', requireRole('admin'), async (req, res) => {
+    const b = req.body || {};
+    const provinceId = intParam(b.province_id, 'province_id');
+    if (!canSeeProvince(req.user, provinceId)) throw httpError(403, 'ไม่มีสิทธิ์ในจังหวัดนี้');
+    const code = String(b.code || '').trim();
+    if (!SITE_CODE.test(code)) throw httpError(400, 'รหัสไซต์ใช้ A–Z, 0–9, - หรือ _ ยาว 2–40 ตัว');
+    const name = String(b.name || '').trim().slice(0, 200);
+    if (!name) throw httpError(400, 'ต้องระบุชื่อไซต์');
+    const floors = Math.trunc(Number(b.floors || 1));
+    const width = Number(b.width_m || 60), depth = Number(b.depth_m || 30);
+    if (!(floors >= 1 && floors <= 200)) throw httpError(400, 'จำนวนชั้นต้องเป็น 1–200');
+    if (!(width > 0 && depth > 0 && width <= 5000 && depth <= 5000)) throw httpError(400, 'ขนาดผังไม่ถูกต้อง');
+    const gw = validateGatewayUrl(String(b.gateway_url || '').trim());
+    const site = await tx(async (c) => {
+      const s = (await c.query(`INSERT INTO sites (province_id, code, name, address, gateway_url, gateway_token)
+                                VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
+        [provinceId, code, name, String(b.address || '').slice(0, 500), gw, String(b.gateway_token || '')])).rows[0];
+      await saveRegister(c, s.id, emptyRegister(floors, width, depth), 'create', req.user.id, null, 1);
+      return s;
+    }).catch((e) => { if (e.code === '23505') throw httpError(409, `รหัสไซต์ ${code} มีอยู่แล้ว`); throw e; });
+    await audit(req, 'site_created', { siteId: site.id, target: code, detail: { name, floors } });
+    res.status(201).json(publicSite({ ...site, province_name: (await q('SELECT name FROM provinces WHERE id=$1', [provinceId])).rows[0].name }));
+  });
+
+  app.patch('/api/sites/:id', requireRole('admin'), async (req, res) => {
+    const site = await getSite(req, req.params.id);
+    const b = req.body || {};
+    const name = b.name !== undefined ? String(b.name).trim().slice(0, 200) : site.name;
+    const address = b.address !== undefined ? String(b.address).slice(0, 500) : site.address;
+    const gw = b.gateway_url !== undefined ? validateGatewayUrl(String(b.gateway_url).trim()) : site.gateway_url;
+    const token = b.gateway_token !== undefined ? String(b.gateway_token) : site.gateway_token;
+    const archived = b.archived === true;
+    await q('UPDATE sites SET name=$1, address=$2, gateway_url=$3, gateway_token=$4, archived=$5 WHERE id=$6',
+      [name || site.name, address, gw, token, archived, site.id]);
+    gateway.resetSimulation(site.id);
+    await audit(req, archived ? 'site_archived' : 'site_updated', { siteId: site.id, target: site.code,
+      detail: { name, gateway_url: gw, gateway_token_changed: b.gateway_token !== undefined } });
+    res.json({ ok: true });
+  });
+
+  app.get('/api/sites/:id', requireRole('viewer'), async (req, res) => {
+    const site = await getSite(req, req.params.id);
+    const reg = await currentRegister(site.id);
+    const plans = (await q(`SELECT DISTINCT ON (floor) floor, id, original_name, size_bytes, uploaded_at
+                            FROM floor_plans WHERE site_id=$1 ORDER BY floor, id DESC`, [site.id])).rows;
+    res.json({ site: publicSite(site), version: reg.version, register: reg.data, updated_at: reg.created_at, plans });
+  });
+
+  // ---------------------------------------------------------------- ทะเบียนอุปกรณ์
+  app.put('/api/sites/:id/register', requireRole('admin'), async (req, res) => {
+    const site = await getSite(req, req.params.id);
+    const base = Number(req.body?.base_version);
+    const reg = normalizeRegister(req.body?.register);
+    const { errors, warnings } = validateRegister(reg);
+    if (errors.length) throw httpError(422, 'ทะเบียนไม่ผ่านการตรวจ', { errors, warnings });
+    const source = req.body?.source === 'detection' ? 'detection' : 'edit';
+    const v = await tx(async (c) => {
+      await c.query('SELECT 1 FROM sites WHERE id=$1 FOR UPDATE', [site.id]);
+      const cur = await currentRegister(site.id, c);
+      if (cur.version !== base) throw httpError(409, `มีคนบันทึกเวอร์ชัน ${cur.version} ไปก่อนแล้ว กรุณาโหลดใหม่แล้วแก้อีกครั้ง`, { current_version: cur.version });
+      return saveRegister(c, site.id, reg, source, req.user.id);
+    });
+    await audit(req, 'register_saved', { siteId: site.id, target: `v${v}`, detail: { source, cameras: reg.cameras.length } });
+    res.json({ version: v, warnings });
+  });
+
+  app.post('/api/sites/:id/register/import', requireRole('admin'), excelUpload.single('file'), async (req, res) => {
+    const site = await getSite(req, req.params.id);
+    if (!req.file || !isXlsx(req.file.buffer)) throw httpError(400, 'กรุณาเลือกไฟล์ .xlsx');
+    let parsed;
+    try { parsed = await readRegisterXlsx(req.file.buffer); } catch { throw httpError(400, 'อ่านไฟล์ Excel ไม่ได้'); }
+    const reg = normalizeRegister(parsed.raw);
+    const { errors, warnings } = validateRegister(reg);
+    if (parsed.missingSheets.length) errors.unshift(`ไม่พบชีต: ${parsed.missingSheets.join(', ')}`);
+    if (errors.length) {
+      await audit(req, 'register_import_rejected', { siteId: site.id, target: req.file.originalname, detail: { errors: errors.slice(0, 20) } });
+      throw httpError(422, 'นำเข้าไม่ได้', { errors, warnings });
+    }
+    const v = await tx(async (c) => {
+      await c.query('SELECT 1 FROM sites WHERE id=$1 FOR UPDATE', [site.id]);
+      const ver = (await c.query('SELECT coalesce(max(version),0)+1 AS v FROM site_registers WHERE site_id=$1', [site.id])).rows[0].v;
+      const key = keys.register(site.province_name, site.code, ver);
+      await store.put(key, req.file.buffer, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      return saveRegister(c, site.id, reg, 'import', req.user.id, key, ver);
+    });
+    gateway.resetSimulation(site.id);
+    await audit(req, 'register_imported', { siteId: site.id, target: `v${v}`,
+      detail: { file: req.file.originalname, cameras: reg.cameras.length, racks: reg.racks.length } });
+    res.json({ version: v, warnings, counts: { cameras: reg.cameras.length, racks: reg.racks.length, switches: reg.switches.length } });
+  });
+
+  app.get('/api/sites/:id/register/export', requireRole('viewer'), async (req, res) => {
+    const site = await getSite(req, req.params.id);
+    const want = req.query.version ? intParam(req.query.version, 'version') : null;
+    const r = want
+      ? (await q('SELECT version, data FROM site_registers WHERE site_id=$1 AND version=$2', [site.id, want])).rows[0]
+      : await currentRegister(site.id);
+    if (!r) throw httpError(404, 'ไม่พบเวอร์ชันนี้');
+    const buf = await writeRegisterXlsx(r.data, { province: site.province_name, siteCode: site.code, siteName: site.name, version: r.version });
+    const fname = `device-register-${site.code}-v${r.version}.xlsx`;
+    res.set({
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename="${fname}"`,
+    }).send(buf);
+  });
+
+  app.get('/api/sites/:id/register/versions', requireRole('viewer'), async (req, res) => {
+    const site = await getSite(req, req.params.id);
+    const r = await q(`SELECT r.version, r.source, r.created_at, u.username, jsonb_array_length(r.data->'cameras') AS cameras,
+                         r.object_key IS NOT NULL AS has_original
+                       FROM site_registers r LEFT JOIN users u ON u.id=r.created_by WHERE r.site_id=$1 ORDER BY version DESC LIMIT 200`, [site.id]);
+    res.json(r.rows);
+  });
+
+  app.post('/api/sites/:id/register/restore', requireRole('admin'), async (req, res) => {
+    const site = await getSite(req, req.params.id);
+    const from = intParam(req.body?.version, 'version');
+    const v = await tx(async (c) => {
+      await c.query('SELECT 1 FROM sites WHERE id=$1 FOR UPDATE', [site.id]);
+      const old = (await c.query('SELECT data FROM site_registers WHERE site_id=$1 AND version=$2', [site.id, from])).rows[0];
+      if (!old) throw httpError(404, 'ไม่พบเวอร์ชันนี้');
+      return saveRegister(c, site.id, old.data, 'restore', req.user.id);
+    });
+    await audit(req, 'register_restored', { siteId: site.id, target: `v${from} → v${v}` });
+    res.json({ version: v });
+  });
+
+  // ---------------------------------------------------------------- ผังรายชั้น (ถังเก็บข้อมูล)
+  app.post('/api/sites/:id/plans/:floor', requireRole('admin'), planUpload.single('file'), async (req, res) => {
+    const site = await getSite(req, req.params.id);
+    const floor = Number(req.params.floor);
+    const reg = await currentRegister(site.id);
+    if (!reg.data.floors.some((f) => f.floor === floor)) throw httpError(400, `ไซต์นี้ไม่มีชั้น ${req.params.floor}`);
+    if (!req.file) throw httpError(400, 'กรุณาเลือกไฟล์ผัง');
+    const type = sniffImage(req.file.buffer, req.file.originalname);
+    if (!type) throw httpError(400, 'รองรับเฉพาะ SVG, PNG, JPG หรือ WEBP');
+    const key = keys.plan(site.province_name, site.code, floor, req.file.originalname);
+    await store.put(key, req.file.buffer, type);
+    const row = (await q(`INSERT INTO floor_plans (site_id, floor, object_key, content_type, size_bytes, original_name, uploaded_by)
+                          VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id, uploaded_at`,
+      [site.id, floor, key, type, req.file.size, req.file.originalname.slice(0, 200), req.user.id])).rows[0];
+    await audit(req, 'plan_uploaded', { siteId: site.id, target: `F${floor}`, detail: { file: req.file.originalname, size: req.file.size, key } });
+    res.status(201).json({ floor, id: row.id, uploaded_at: row.uploaded_at });
+  });
+
+  app.get('/api/sites/:id/plans/:floor', requireRole('viewer'), async (req, res) => {
+    const site = await getSite(req, req.params.id);
+    const floor = Number(req.params.floor);
+    const p = (await q('SELECT * FROM floor_plans WHERE site_id=$1 AND floor=$2 ORDER BY id DESC LIMIT 1', [site.id, floor])).rows[0];
+    if (!p) throw httpError(404, 'ชั้นนี้ยังไม่มีผัง');
+    const etag = `"plan-${p.id}"`;
+    if (req.get('If-None-Match') === etag) return res.status(304).end();
+    const obj = await store.get(p.object_key);
+    res.set({
+      'Content-Type': p.content_type,
+      'Cache-Control': 'private, max-age=86400',
+      ETag: etag,
+      // SVG ที่เปิดตรง ๆ ห้ามรันสคริปต์
+      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox",
+    });
+    if (obj.size) res.set('Content-Length', String(obj.size));
+    toNodeStream(obj.stream).on('error', () => res.destroy()).pipe(res);
+  });
+
+  // ---------------------------------------------------------------- ข้อมูลสด
+  app.post('/api/sites/:id/ping', requireRole('operator'), async (req, res) => {
+    const site = await getSite(req, req.params.id);
+    const reg = await currentRegister(site.id);
+    let result;
+    try { result = await gateway.ping(site, reg.data); }
+    catch (e) { throw httpError(502, `RE-PING ไม่สำเร็จ: ${e.message}`); }
+    const off = Object.entries(result.cameras).filter(([, s]) => s === 'off').map(([n]) => n);
+    const on = Object.values(result.cameras).filter((s) => s === 'on').length;
+    // บันทึกผลตรวจประจำรอบ (ระยะ B ข้อ 3)
+    await audit(req, 'ping', { siteId: site.id, detail: { mode: result.mode, on, off: off.length, offline: off.slice(0, 100) } });
+    res.json({ ...result, at: new Date().toISOString() });
+  });
+
+  app.post('/api/sites/:id/cameras/:name/:action', requireRole('operator'), async (req, res) => {
+    const site = await getSite(req, req.params.id);
+    const action = req.params.action;
+    if (!['sync-time', 'reboot', 'ptz', 'preset'].includes(action)) throw httpError(404, 'ไม่พบคำสั่ง');
+    const reg = await currentRegister(site.id);
+    const cam = reg.data.cameras.find((c) => c.camera_name === req.params.name);
+    if (!cam) throw httpError(404, 'ไม่พบกล้องในทะเบียน');
+    if (!cam.ip) throw httpError(400, 'กล้องนี้ยังไม่มี IP');
+    try {
+      const out = await gateway.cameraCommand(site, cam, action, req.body || {});
+      if (action !== 'ptz') await audit(req, `camera_${action}`, { siteId: site.id, target: cam.camera_name, detail: { ip: cam.ip, simulated: !!out.simulated } });
+      res.json({ ok: true, simulated: !!out.simulated });
+    } catch (e) {
+      if (e.status) throw e;
+      await audit(req, `camera_${action}_failed`, { siteId: site.id, target: cam.camera_name, detail: { error: e.message } });
+      throw httpError(502, e.message);
+    }
+  });
+
+  app.get('/api/sites/:id/audit', requireRole('operator'), async (req, res) => {
+    const site = await getSite(req, req.params.id);
+    const r = await q(`SELECT at, username, action, target, detail FROM audit_log WHERE site_id=$1 ORDER BY id DESC LIMIT 200`, [site.id]);
+    res.json(r.rows);
+  });
+
+  // ---------------------------------------------------------------- ผู้ใช้ (admin ที่ดูแลทุกจังหวัดเท่านั้น)
+  const superAdmin = (req, _res, next) => {
+    if (req.user.province_ids) throw httpError(403, 'จัดการผู้ใช้ได้เฉพาะผู้ดูแลที่เห็นทุกจังหวัด');
+    next();
+  };
+  app.get('/api/users', requireRole('admin'), superAdmin, async (_req, res) => {
+    res.json((await q('SELECT id, username, display_name, role, province_ids, disabled, created_at FROM users ORDER BY username')).rows);
+  });
+  app.post('/api/users', requireRole('admin'), superAdmin, async (req, res) => {
+    const b = req.body || {};
+    const username = String(b.username || '').trim();
+    if (!/^[A-Za-z0-9._-]{3,40}$/.test(username)) throw httpError(400, 'ชื่อผู้ใช้ใช้ A–Z, 0–9, . _ - ยาว 3–40 ตัว');
+    if (!['admin', 'operator', 'viewer'].includes(b.role)) throw httpError(400, 'role ไม่ถูกต้อง');
+    const bad = checkPasswordPolicy(b.password);
+    if (bad) throw httpError(400, bad);
+    const prov = Array.isArray(b.province_ids) && b.province_ids.length ? b.province_ids.map((x) => intParam(x, 'province_ids')) : null;
+    const u = (await q(`INSERT INTO users (username, display_name, password_hash, role, province_ids) VALUES ($1,$2,$3,$4,$5)
+                        RETURNING id, username, role, province_ids`,
+      [username, String(b.display_name || username).slice(0, 100), await hashPassword(b.password), b.role, prov])
+      .catch((e) => { if (e.code === '23505') throw httpError(409, 'ชื่อผู้ใช้นี้มีแล้ว'); throw e; })).rows[0];
+    await audit(req, 'user_created', { target: username, detail: { role: b.role, province_ids: prov } });
+    res.status(201).json(u);
+  });
+  app.patch('/api/users/:id', requireRole('admin'), superAdmin, async (req, res) => {
+    const id = intParam(req.params.id);
+    const b = req.body || {};
+    const sets = [], vals = [];
+    if (b.role !== undefined) { if (!['admin', 'operator', 'viewer'].includes(b.role)) throw httpError(400, 'role ไม่ถูกต้อง'); vals.push(b.role); sets.push(`role=$${vals.length}`); }
+    if (b.disabled !== undefined) {
+      if (id === req.user.id && b.disabled) throw httpError(400, 'ปิดบัญชีตัวเองไม่ได้');
+      vals.push(!!b.disabled); sets.push(`disabled=$${vals.length}`);
+    }
+    if (b.province_ids !== undefined) {
+      vals.push(Array.isArray(b.province_ids) && b.province_ids.length ? b.province_ids.map((x) => intParam(x, 'province_ids')) : null);
+      sets.push(`province_ids=$${vals.length}`);
+    }
+    if (b.password !== undefined) {
+      const bad = checkPasswordPolicy(b.password); if (bad) throw httpError(400, bad);
+      vals.push(await hashPassword(b.password)); sets.push(`password_hash=$${vals.length}`);
+    }
+    if (!sets.length) throw httpError(400, 'ไม่มีอะไรให้แก้');
+    vals.push(id);
+    const r = await q(`UPDATE users SET ${sets.join(',')} WHERE id=$${vals.length} RETURNING username`, vals);
+    if (!r.rowCount) throw httpError(404, 'ไม่พบผู้ใช้');
+    if (b.disabled || b.password !== undefined) await q('DELETE FROM sessions WHERE user_id=$1', [id]);
+    await audit(req, 'user_updated', { target: r.rows[0].username, detail: { ...b, password: b.password ? '***' : undefined } });
+    res.json({ ok: true });
+  });
+
+  // ---------------------------------------------------------------- หน้าเว็บ
+  app.use('/api', (_req, res) => res.status(404).json({ error: 'ไม่พบ API' }));
+  app.use(express.static(PUBLIC, { index: 'index.html', maxAge: '1h', setHeaders: (res, p) => {
+    if (p.endsWith('.html')) res.set('Cache-Control', 'no-cache');
+  } }));
+
+  // eslint-disable-next-line no-unused-vars
+  app.use((err, req, res, _next) => {
+    if (err instanceof multer.MulterError) {
+      return res.status(err.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: err.code === 'LIMIT_FILE_SIZE' ? 'ไฟล์ใหญ่เกินกำหนด' : 'อัปโหลดไม่สำเร็จ' });
+    }
+    if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'JSON ไม่ถูกต้อง' });
+    if (err.type === 'entity.too.large') return res.status(413).json({ error: 'ข้อมูลใหญ่เกินกำหนด' });
+    const status = err.status && err.status < 600 ? err.status : 500;
+    if (status >= 500 && status !== 502) console.error(err);
+    res.status(status).json({ error: status === 500 ? 'เกิดข้อผิดพลาดในเซิร์ฟเวอร์' : err.message, ...(err.extra || {}) });
+  });
+  return app;
+}

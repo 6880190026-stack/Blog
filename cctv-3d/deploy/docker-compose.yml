@@ -1,0 +1,65 @@
+# CCTV 3D Floor Monitor — ติดตั้งบนเซิร์ฟเวอร์ของหน่วยงาน
+#   cp .env.example .env   # แล้วแก้รหัสผ่าน
+#   docker compose up -d --build
+name: cctv3d
+
+services:
+  app:
+    build: ../server
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      PORT: "8080"
+      DATABASE_URL: postgres://cctv3d:${POSTGRES_PASSWORD}@db:5432/cctv3d
+      STORAGE_DRIVER: s3
+      S3_FORCE_PATH_STYLE: "true"
+    ports:
+      - "${APP_PORT:-8080}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+      objectstore:
+        condition: service_healthy
+
+  db:
+    image: postgres:16.16-alpine3.24
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: cctv3d
+      POSTGRES_USER: cctv3d
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?ตั้ง POSTGRES_PASSWORD ใน .env}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cctv3d -d cctv3d"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # ถังเก็บข้อมูลแบบ S3 (SeaweedFS, Apache-2.0) เก็บไฟล์ผังและไฟล์ Excel ต้นฉบับ แยกโฟลเดอร์ <จังหวัด>/<ไซต์>/
+  # ไม่เปิดพอร์ตออกนอกเครื่อง แอปเข้าถึงผ่านเครือข่ายภายในของ compose เท่านั้น
+  objectstore:
+    image: chrislusf/seaweedfs:4.53
+    restart: unless-stopped
+    environment:
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?ตั้ง S3_ACCESS_KEY ใน .env}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?ตั้ง S3_SECRET_KEY ใน .env}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        umask 077
+        printf '{"identities":[{"name":"cctv3d","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' "$$S3_ACCESS_KEY" "$$S3_SECRET_KEY" > /tmp/s3.json
+        exec weed server -dir=/data -volume.max=0 -master.volumeSizeLimitMB=1024 -s3 -s3.port=8333 -s3.config=/tmp/s3.json
+    volumes:
+      - object-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9333/cluster/status || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+volumes:
+  db-data:
+  object-data:
