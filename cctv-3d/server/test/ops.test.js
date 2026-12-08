@@ -186,4 +186,34 @@ if (!process.env.TEST_DATABASE_URL) {
     const d = (await admin.call('GET', `/api/v1/equipment?q=C.6302-0310`)).body.data[0];
     assert.deepEqual([d.pointCode, d.posFloor, d.posX, d.posY], ['1A2-1', 1, 12.5, 4.2]);
   });
+
+  test('ลบไซต์ถาวร: เฉพาะ Central Admin ต้องพิมพ์รหัสยืนยัน ลบผัง ทะเบียน ประวัติ และไฟล์', async () => {
+    const plan = new FormData();
+    plan.append('file', new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>'], { type: 'image/svg+xml' }), 'F1.svg');
+    assert.equal((await admin.call('POST', `/api/sites/${site.id}/plans/1`, plan)).status, 201);
+    const keys = (await pool.query('SELECT object_key FROM floor_plans WHERE site_id=$1', [site.id])).rows.map((r) => r.object_key);
+    const file = path.join(process.env.STORAGE_FS_ROOT, keys[0]);
+    await fs.access(file);
+    assert.equal((await viewer.call('DELETE', `/api/sites/${site.id}`, { confirm: 'LCH' })).status, 403);
+    assert.equal((await admin.call('DELETE', `/api/sites/${site.id}`, { confirm: 'lch' })).status, 400);
+    // เก็บเข้าคลัง แล้วดู / กู้คืนจากคลังได้
+    await admin.call('PATCH', `/api/sites/${site.id}`, { archived: true });
+    assert.equal((await admin.call('GET', '/api/sites-archived')).body[0].code, 'LCH');
+    assert.equal((await admin.call('POST', `/api/sites/${site.id}/restore`)).status, 200);
+    assert.equal((await admin.call('GET', `/api/sites/${site.id}`)).status, 200);
+    const d = await admin.call('DELETE', `/api/sites/${site.id}`, { confirm: 'LCH' });
+    assert.equal(d.status, 200, JSON.stringify(d.body));
+    assert.ok(d.body.files_deleted >= 2, 'ผัง + Excel ต้นฉบับ');
+    assert.equal(d.body.files_failed, 0);
+    await assert.rejects(fs.access(file));
+    assert.equal((await admin.call('GET', `/api/sites/${site.id}`)).status, 404);
+    for (const t of ['site_registers', 'floor_plans', 'incidents', 'maintenance_notes']) {
+      assert.equal((await pool.query(`SELECT count(*)::int AS n FROM ${t} WHERE site_id=$1`, [site.id])).rows[0].n, 0, t);
+    }
+    const loc = (await pool.query("SELECT site_id FROM locations WHERE location_code='T-B1'")).rows[0];
+    assert.equal(loc.site_id, null, 'สถานที่เลิกเชื่อม แต่ครุภัณฑ์ยังอยู่');
+    assert.equal((await admin.call('GET', '/api/v1/equipment?q=C.6302-0310')).body.meta.pagination.total, 1);
+    const a = (await pool.query("SELECT detail FROM audit_log WHERE action='site_deleted'")).rows[0];
+    assert.equal(a.detail.site_id, site.id);
+  });
 }

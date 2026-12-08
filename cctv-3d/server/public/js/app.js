@@ -1321,8 +1321,14 @@ function openSettings() {
       <p class="note">เซิร์ฟเวอร์เป็นผู้เรียก Gateway เอง เบราว์เซอร์ไม่เห็น Token และไม่ต้องเข้าถึงเครือข่ายกล้องโดยตรง รหัสผ่านกล้องเก็บไว้ที่ Gateway เท่านั้น
         ภาพสด (stream_url) เปิดจากเบราว์เซอร์โดยตรง ต้นทางของสตรีมต้องอยู่ใน STREAM_ORIGINS ของเซิร์ฟเวอร์</p>
       <label class="toggle"><input type="checkbox" id="setArchive"> เก็บไซต์นี้เข้าคลัง (ซ่อนจากรายการ ข้อมูลและไฟล์ยังอยู่)</label>
-    </div>`, [['save', 'บันทึก']]);
+      ${isSuperAdmin() ? `<div class="dangerzone"><b>ลบไซต์ถาวร</b>
+        <p class="note">ลบทะเบียนกล้องทุกเวอร์ชัน ผังทุกชั้น ประวัติดับ บันทึกซ่อม และไฟล์ของไซต์ในถังเก็บข้อมูล ย้อนกลับไม่ได้
+          (ครุภัณฑ์ในทะเบียนครุภัณฑ์ไม่ถูกลบ) พิมพ์รหัสไซต์ <b>${esc(m.code)}</b> เพื่อยืนยัน แล้วกด "ลบไซต์ถาวร"</p>
+        <input type="text" id="delConfirm" autocomplete="off" placeholder="${esc(m.code)}"></div>` : ''}
+    </div>`, isSuperAdmin() ? [['save', 'บันทึก'], ['delete', 'ลบไซต์ถาวร']] : [['save', 'บันทึก']]);
+  if (isSuperAdmin()) $('dialogMenu').querySelector('[value=delete]').className = 'danger';
   onDialogClose(async (v) => {
+    if (v === 'delete') return deleteSite(m, $('delConfirm').value.trim());
     if (v !== 'save') return;
     const body = { name: $('setName').value, address: $('setAddr').value, gateway_url: $('setGw').value.trim() };
     if ($('setTok').value) body.gateway_token = $('setTok').value;
@@ -1340,6 +1346,37 @@ function openSettings() {
     } catch (e) { log(`บันทึกการตั้งค่าไม่สำเร็จ: ${e.message}`, 'bad'); }
   });
 }
+async function deleteSite(m, confirmCode) {
+  if (confirmCode !== m.code) { alert(`พิมพ์รหัสไซต์ ${m.code} ให้ตรงก่อน`); return; }
+  if (!confirm(`ลบไซต์ ${m.code} (${m.name}) ถาวร? ย้อนกลับไม่ได้`)) return;
+  try {
+    const r = await api(`/sites/${m.id}`, { method: 'DELETE', body: { confirm: confirmCode } });
+    state.dirty = false;
+    alert(`ลบไซต์ ${r.code} แล้ว · ลบไฟล์ ${r.files_deleted} ไฟล์${r.files_failed ? ` (ลบไม่สำเร็จ ${r.files_failed})` : ''}`);
+    location.hash = '#/cctv';
+  } catch (e) { alert(`ลบไม่สำเร็จ: ${e.message}`); }
+}
+
+// ไซต์ในคลัง: กู้คืน หรือลบถาวร
+async function openArchived() {
+  let list = [];
+  try { list = await api('/sites-archived'); } catch (e) { return alert(e.message); }
+  showDialog(`<h2>ไซต์ในคลัง</h2>
+    ${list.length ? `<table class="grid"><tr><th>รหัส</th><th>ชื่อ</th><th>จังหวัด</th><th></th></tr>${list.map((x) => `<tr><td class="mono">${esc(x.code)}</td><td>${esc(x.name)}</td>
+      <td>${esc(x.province_name)}</td><td><button type="button" data-restore="${x.id}">กู้คืน</button> <button type="button" class="danger" data-del="${x.id}">ลบถาวร</button></td></tr>`).join('')}</table>`
+    : '<div class="note">ไม่มีไซต์ในคลัง</div>'}`);
+  $('dialogBody').querySelectorAll('[data-restore]').forEach((b) => b.addEventListener('click', async () => {
+    try { await api(`/sites/${b.dataset.restore}/restore`, { method: 'POST' }); $('dialog').close(); showPicker(state.provinceId); } catch (e) { alert(e.message); }
+  }));
+  $('dialogBody').querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
+    const x = list.find((y) => String(y.id) === b.dataset.del);
+    const code = prompt(`ลบไซต์ ${x.code} ถาวร ย้อนกลับไม่ได้ — พิมพ์รหัสไซต์ ${x.code} เพื่อยืนยัน`);
+    if (code === null) return;
+    await deleteSite({ ...x }, code.trim());
+    openArchived();
+  }));
+}
+
 function updateMode() {
   const b = $('modeBadge');
   const live = state.meta?.gateway_configured;
@@ -1664,6 +1701,7 @@ mountAssets({
 });
 $('btnNewSite').onclick = openNewSite;
 $('btnPlanPdf').onclick = () => openPlanImport();
+$('btnArchived').onclick = openArchived;
 $('btnUsers').onclick = openUsers;
 $('chkEdit').onchange = (e) => {
   state.edit = e.target.checked;

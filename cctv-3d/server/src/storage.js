@@ -7,7 +7,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import {
-  S3Client, PutObjectCommand, GetObjectCommand, HeadBucketCommand, CreateBucketCommand,
+  S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand, HeadBucketCommand, CreateBucketCommand,
 } from '@aws-sdk/client-s3';
 import { config } from './config.js';
 
@@ -44,6 +44,7 @@ class S3Store {
     const r = await this.s3.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
     return { stream: r.Body, size: r.ContentLength };
   }
+  async del(key) { await this.s3.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key })); }
   async health() { await this.s3.send(new HeadBucketCommand({ Bucket: this.bucket })); }
 }
 
@@ -65,6 +66,7 @@ class FsStore {
     const st = await fsp.stat(p);
     return { stream: fs.createReadStream(p), size: st.size };
   }
+  async del(key) { await fsp.rm(this.file(key), { force: true }); }
   async health() { await fsp.access(this.root); }
 }
 
@@ -97,6 +99,7 @@ class GcsStore {
     const [meta] = await f.getMetadata();
     return { stream: f.createReadStream(), size: Number(meta.size) };
   }
+  async del(key) { await (await this.bucket()).file(key).delete({ ignoreNotFound: true }); }
   async health() { await this.probe(); }
 }
 

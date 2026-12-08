@@ -200,6 +200,47 @@ export function createApp() {
     res.json({ ok: true });
   });
 
+  // ---------------------------------------------------------------- ไซต์ในคลัง / ลบไซต์ถาวร (Central Admin ที่เห็นทุกจังหวัดเท่านั้น)
+  const centralAdmin = (req, _res, next) => {
+    if (req.user.province_ids) throw httpError(403, 'ทำได้เฉพาะ Central Admin ที่ดูแลทุกจังหวัด');
+    next();
+  };
+  app.get('/api/sites-archived', requireRole('admin'), centralAdmin, async (_req, res) => {
+    const r = await q(`SELECT s.id, s.code, s.name, s.created_at, p.name AS province_name FROM sites s JOIN provinces p ON p.id=s.province_id
+      WHERE s.archived ORDER BY p.name, s.code`);
+    res.json(r.rows);
+  });
+  app.post('/api/sites/:id/restore', requireRole('admin'), centralAdmin, async (req, res) => {
+    const r = await q('UPDATE sites SET archived=false WHERE id=$1 AND archived RETURNING code', [intParam(req.params.id)]);
+    if (!r.rowCount) throw httpError(404, 'ไม่พบไซต์ในคลัง');
+    await audit(req, 'site_restored', { siteId: intParam(req.params.id), target: r.rows[0].code });
+    res.json({ ok: true });
+  });
+  // ลบถาวร: ทะเบียนทุกเวอร์ชัน ผัง ประวัติดับ บันทึกซ่อม และไฟล์ในถัง ต้องพิมพ์รหัสไซต์ยืนยัน
+  // ครุภัณฑ์ในทะเบียนสินทรัพย์ไม่ถูกลบ สถานที่ที่เคยเชื่อมกับไซต์นี้จะเลิกเชื่อม
+  app.delete('/api/sites/:id', requireRole('admin'), centralAdmin, async (req, res) => {
+    const id = intParam(req.params.id);
+    const site = (await q('SELECT * FROM sites WHERE id=$1', [id])).rows[0];
+    if (!site) throw httpError(404, 'ไม่พบไซต์');
+    if (String(req.body?.confirm || '') !== site.code) throw httpError(400, `พิมพ์รหัสไซต์ ${site.code} ให้ตรงเพื่อยืนยันการลบ`);
+    const objects = await tx(async (c) => {
+      await c.query('SELECT 1 FROM sites WHERE id=$1 FOR UPDATE', [id]);
+      const keys = (await c.query(`SELECT object_key FROM floor_plans WHERE site_id=$1
+        UNION SELECT object_key FROM site_registers WHERE site_id=$1 AND object_key IS NOT NULL`, [id])).rows.map((r) => r.object_key);
+      const counts = (await c.query(`SELECT (SELECT count(*)::int FROM site_registers WHERE site_id=$1) AS versions,
+        (SELECT count(*)::int FROM floor_plans WHERE site_id=$1) AS plans, (SELECT count(*)::int FROM incidents WHERE site_id=$1) AS incidents`, [id])).rows[0];
+      await c.query('DELETE FROM sites WHERE id=$1', [id]);
+      await c.query(`INSERT INTO audit_log (user_id, username, site_id, action, target, detail, ip) VALUES ($1,$2,NULL,'site_deleted',$3,$4,$5)`,
+        [req.user.id, req.user.username, site.code, { site_id: id, name: site.name, province_id: site.province_id, files: keys.length, ...counts }, req.ip || '']);
+      return keys;
+    });
+    // ลบไฟล์หลังลบในฐานข้อมูลสำเร็จแล้ว ไฟล์ที่ลบไม่สำเร็จจะเหลือในถังแต่ไม่มีใครอ้างถึง
+    let failed = 0;
+    for (const k of objects) await store.del(k).catch((e) => { failed++; console.error(`ลบไฟล์ ${k} ไม่สำเร็จ`, e.message); });
+    gateway.resetSimulation(id);
+    res.json({ ok: true, code: site.code, files_deleted: objects.length - failed, files_failed: failed });
+  });
+
   app.get('/api/sites/:id', requireRole('viewer'), async (req, res) => {
     const site = await getSite(req, req.params.id);
     const reg = await currentRegister(site.id);
