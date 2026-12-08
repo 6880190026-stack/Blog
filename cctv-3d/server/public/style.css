@@ -13,35 +13,38 @@
   --cable: #facc15;
   --warn: #fbbf24;
   --gold: #d4a72c;
-  --primary: #0e4a7a; --primary-line: #1d6fae; --on-primary: #fff;
-  --sel: #0e4a7a; --sel-text: #fff;
+  --primary: #4b34d6; --primary-line: #5d48e6; --on-primary: #fff;
+  --sel: #1d1840; --sel-text: #c9c2ff;
   --danger-bg: #5a1a1a; --danger-line: #8c2b2b; --danger-text: #fde2e2;
   --bad-text: #fca5a5; --ok-text: #86efac; --warn-text: #fde68a;
   --overlay: rgba(11,18,32,.75); --tooltip: rgba(17,26,46,.95);
   --sw-a: #1b2438; --sw-b: #121a2b; --sw-line: #33425f; --port-bg: #0a0f1a; --port-line: #2c3a57;
   --log-bg: #0a101c;
-  --top-bg: #0d1a33; --top-text: var(--text); --top-btn: var(--panel-2); --top-line: var(--line);
+  --top-bg: #000000; --top-text: #ffffff; --top-btn: rgba(255,255,255,.08); --top-line: rgba(255,255,255,.22);
+  --brand-bg: #2a14a8; --promo: linear-gradient(120deg, #0a1e49, #0f386f);
   --shadow: none;
-  font-family: "Sarabun", "Noto Sans Thai", "Leelawadee UI", "Tahoma", system-ui, sans-serif;
+  font-family: "Anuphan", "Sarabun", "Noto Sans Thai", "Leelawadee UI", "Tahoma", system-ui, sans-serif;
   color-scheme: dark;
 }
+@font-face { font-family: "Anuphan"; src: url("fonts/Anuphan.ttf") format("truetype"); font-weight: 100 700; font-display: swap; }
 @font-face { font-family: "Sarabun"; src: url("fonts/Sarabun-Regular.ttf") format("truetype"); font-weight: 400; font-display: swap; }
 @font-face { font-family: "Sarabun"; src: url("fonts/Sarabun-Bold.ttf") format("truetype"); font-weight: 600 800; font-display: swap; }
 
 /* โหมดสว่าง: โทนเว็บบริการภาครัฐ แถบหัวสีน้ำเงินเข้ม เส้นทอง พื้นขาว */
 :root[data-theme="light"] {
-  --bg: #f2f5fa; --panel: #ffffff; --panel-2: #eef2f8; --line: #d5dce8; --text: #1b2536; --muted: #5a6880;
-  --accent: #0a4fa3; --on: #15803d; --off: #dc2626; --unk: #64748b; --rack: #d97706; --cable: #ca8a04; --warn: #b45309;
+  --bg: #f5f5f7; --panel: #ffffff; --panel-2: #f1f1f6; --line: #e2e2ea; --text: #1b1b2f; --muted: #5d5d73;
+  --accent: #1f0685; --on: #15803d; --off: #dc2626; --unk: #64748b; --rack: #d97706; --cable: #ca8a04; --warn: #b45309;
   --gold: #c9a227;
-  --primary: #0b3d7a; --primary-line: #0b3d7a; --on-primary: #fff;
-  --sel: #e3ecf9; --sel-text: #0b3d7a;
+  --primary: #1f0685; --primary-line: #1f0685; --on-primary: #fff;
+  --sel: #ffffff; --sel-text: #1f0685;
   --danger-bg: #fdecec; --danger-line: #e5a3a3; --danger-text: #b91c1c;
   --bad-text: #b91c1c; --ok-text: #15803d; --warn-text: #92400e;
-  --overlay: rgba(255,255,255,.88); --tooltip: rgba(255,255,255,.97);
-  --sw-a: #f8fafd; --sw-b: #eaf0f8; --sw-line: #c5cfdf; --port-bg: #ffffff; --port-line: #b8c3d6;
-  --log-bg: #f7f9fc;
-  --top-bg: #0b2f63; --top-text: #ffffff; --top-btn: rgba(255,255,255,.1); --top-line: rgba(255,255,255,.28);
-  --shadow: 0 1px 3px rgba(16,40,80,.08), 0 4px 14px rgba(16,40,80,.06);
+  --overlay: rgba(255,255,255,.9); --tooltip: rgba(255,255,255,.97);
+  --sw-a: #fafafe; --sw-b: #efeff7; --sw-line: #cfcfe0; --port-bg: #ffffff; --port-line: #bdbdd2;
+  --log-bg: #fafafa;
+  --top-bg: #000000; --top-text: #ffffff; --top-btn: rgba(255,255,255,.08); --top-line: rgba(255,255,255,.25);
+  --brand-bg: #1f0685; --promo: linear-gradient(120deg, #0a1e49, #0f386f);
+  --shadow: 0 1px 2px rgba(20,20,60,.05), 0 6px 20px rgba(20,20,60,.06);
   color-scheme: light;
 }
 * { box-sizing: border-box; }
@@ -424,3 +427,44 @@ td.lowcell { color: var(--bad-text); font-weight: 700; }
 /* ขนาดตัวอักษร (ปุ่ม ก ก+ ก++) ไม่ขยายผัง 3 มิติ */
 :root[data-fs="l"] :is(.amain, .pick-body, .left, .right, .login, dialog, .sidenav) { zoom: 1.12; }
 :root[data-fs="xl"] :is(.amain, .pick-body, .left, .right, .login, dialog, .sidenav) { zoom: 1.25; }
+
+/* ================= รูปแบบตามตัวอย่าง (เว็บบริการภาครัฐ: แถบดำ กล่องชื่อสีน้ำเงินม่วง ปุ่มมน) ================= */
+body { font-family: inherit; }
+.topbar { border-bottom: 0; padding-top: 0; padding-bottom: 0; min-height: 62px; }
+.topbar .brand { align-self: stretch; background: var(--brand-bg); color: #fff; padding: 8px 22px 8px 16px; margin-left: -16px; border-radius: 0 0 14px 0; }
+.topbar .brand .subtitle { color: rgba(255,255,255,.78); }
+.topbar .brand .logo { color: var(--gold); }
+.topbar .brand .title { font-weight: 700; font-size: 16px; letter-spacing: 0; }
+.topbar .brand button.icon { background: rgba(255,255,255,.12); border-color: rgba(255,255,255,.3); color: #fff; }
+.topbar .actions { padding: 8px 0; }
+.themebar button { min-width: 30px; height: 30px; padding: 0 6px; border-radius: 6px; background: var(--brand-bg) !important; border: 1px solid rgba(255,255,255,.35) !important; color: #fff !important; font-weight: 600; }
+.themebar button[data-fs-set="m"] { font-size: 11px; } .themebar button[data-fs-set="l"] { font-size: 14px; } .themebar button[data-fs-set="xl"] { font-size: 17px; }
+.themebar button[aria-pressed="true"] { outline: 2px solid #fff; outline-offset: -4px; }
+.login-card .themebar button { border-color: transparent !important; }
+button, a.btnlink { border-radius: 8px; }
+button.primary, a.btnlink.primary { border-radius: 8px; padding: 7px 16px; }
+.amain h1 { font-weight: 700; font-size: 22px; }
+.amain h2 { font-weight: 600; }
+.box, .kpi, .itemcard, .repcard, .card { border-radius: 14px; }
+.sidenav a { border-radius: 8px; border: 1px solid transparent; }
+.sidenav a.sel { border-color: var(--sel-text); box-shadow: none; font-weight: 600; }
+.kpi .v { font-weight: 700; }
+.alertbox { background: var(--promo) !important; color: #fff; border: 0 !important; }
+.alertbox h2 { color: #fff !important; }
+.alertbox .alert { background: rgba(255,255,255,.08) !important; color: #fff; border-color: rgba(255,255,255,.25) !important; }
+.alertbox .alert a, .alertbox .note { color: #e3e6ff !important; }
+:root[data-theme="light"] .topbar button.primary { background: #fff; border-color: #fff; color: var(--primary); }
+:root[data-theme="light"] .box, :root[data-theme="light"] .kpi, :root[data-theme="light"] .card, :root[data-theme="light"] .itemcard,
+:root[data-theme="light"] .login-card, :root[data-theme="light"] .repcard { border-color: transparent; }
+:root[data-theme="light"] .sidenav { background: #fff; border-right-color: var(--line); }
+:root[data-theme="light"] .sidenav .ic { color: var(--primary); }
+:root[data-theme="light"] button:not(.primary):not(.danger), :root[data-theme="light"] a.btnlink:not(.primary) { background: #fff; border-color: #cfcfdc; }
+:root[data-theme="light"] .topbar button:not(.primary):not(.danger), :root[data-theme="light"] .topbar a.btnlink:not(.primary), :root[data-theme="light"] .topbar select { background: var(--top-btn); border-color: var(--top-line); color: #fff; }
+:root[data-theme="light"] .tabs button.active, :root[data-theme="light"] .amain .tabs a.btnlink.tabon, :root[data-theme="light"] .chip.on,
+:root[data-theme="light"] .floors button.active, :root[data-theme="light"] .viewtools button.active { background: #fff; color: var(--primary); border-color: var(--primary); font-weight: 600; }
+:root[data-theme="light"] .login { background: linear-gradient(180deg, #000 0 64px, var(--brand-bg) 64px 240px, var(--bg) 240px); }
+:root[data-theme="light"] .login-card { border-top: 0; }
+:root[data-theme="light"] .login-card .logo { color: var(--gold); }
+:root[data-theme="light"] .itemcard .ic { background: #f1effd; color: var(--primary); }
+:root[data-theme="light"] .badge { border-width: 1px; }
+:root[data-theme="light"] a.kpi:hover, :root[data-theme="light"] .card:hover { box-shadow: 0 0 0 2px var(--primary); }
