@@ -7,6 +7,8 @@ import { parseCablePath } from './register.js';
 
 // ------------------------------------------------------------------ ค่าคงที่
 const FLOOR_GAP = 11;               // ระยะห่างระหว่างชั้นในฉาก (หน่วยฉาก = เมตรตามแนวราบ)
+const isLight = () => document.documentElement.dataset.theme === 'light';
+const sceneBg = () => (isLight() ? 0xe8eef7 : 0x0b1220);
 const COLORS = { on: 0x22c55e, off: 0xef4444, unk: 0x94a3b8, unreg: 0xa78bfa, rack: 0xf59e0b, cable: 0xfacc15, cone: 0x6cc4ff, review: 0xfbbf24 };
 const ROLE_RANK = { viewer: 1, auditor: 1, operator: 2, asset_manager: 2, admin: 3 };
 const ROLE_TH = { admin: 'Central Admin (ผู้ดูแล)', asset_manager: 'Asset Manager', operator: 'ผู้ปฏิบัติงาน', auditor: 'ผู้ตรวจสอบ (Auditor)', viewer: 'ผู้ดู (Read Only)' };
@@ -82,7 +84,7 @@ let renderer = null;
 try {
   renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-  renderer.setClearColor(0x0b1220);
+  renderer.setClearColor(sceneBg());
 } catch {
   renderer = null;
   const msg = document.createElement('div');
@@ -93,7 +95,13 @@ try {
 const canvasEl = renderer ? renderer.domElement : document.createElement('canvas');
 if (renderer) stage.appendChild(canvasEl);
 const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(0x0b1220, 120, 260);
+scene.fog = new THREE.Fog(sceneBg(), 120, 260);
+// สีฉากตามโหมดสว่าง / มืด
+window.addEventListener('themechange', () => {
+  renderer?.setClearColor(sceneBg());
+  scene.fog.color.setHex(sceneBg());
+  if (state.site && !$('siteView').hidden) buildScene();
+});
 const camera = new THREE.PerspectiveCamera(45, 1, 0.5, 1000);
 camera.position.set(55, 70, 75);
 const controls = new OrbitControls(camera, canvasEl);
@@ -177,12 +185,12 @@ function buildScene() {
     const y = floorY(f.floor);
     // แผ่นพื้นจาง ๆ + กรอบ
     const slab = new THREE.Mesh(new THREE.PlaneGeometry(f.width_m, f.depth_m),
-      new THREE.MeshBasicMaterial({ color: 0x10203a, transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide }));
+      new THREE.MeshBasicMaterial({ color: isLight() ? 0xffffff : 0x10203a, transparent: true, opacity: isLight() ? 0.85 : 0.55, depthWrite: false, side: THREE.DoubleSide }));
     slab.rotation.x = -Math.PI / 2;
     slab.position.y = y - 0.02;
     g.add(slab);
     const edge = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(f.width_m, 0.01, f.depth_m)),
-      new THREE.LineBasicMaterial({ color: 0x2a5a8a }));
+      new THREE.LineBasicMaterial({ color: isLight() ? 0x0b3d7a : 0x2a5a8a }));
     edge.position.y = y;
     g.add(edge);
     // ภาพผัง
@@ -200,7 +208,7 @@ function buildScene() {
         planMat.map = t; planMat.needsUpdate = true;
       }, undefined, () => log(`โหลดผัง F${f.floor} ไม่ได้ — อัปโหลดใหม่ที่ปุ่ม "ผังรายชั้น"`, 'warn'));
     }
-    const label = makeTextSprite(`F${f.floor}`);
+    const label = makeTextSprite(`F${f.floor}`, isLight() ? '#0b3d7a' : '#6cc4ff');
     label.position.set(-f.width_m / 2 - 6, y + 1, -f.depth_m / 2 + 2);
     g.add(label);
     floorGroups[f.floor] = g;
