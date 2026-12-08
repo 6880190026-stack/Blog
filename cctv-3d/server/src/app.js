@@ -7,8 +7,9 @@ import { q, tx } from './db.js';
 import { store, keys, toNodeStream } from './storage.js';
 import {
   loadUser, requireRole, csrfGuard, canSeeProvince, createSession, destroySession, verifyPassword, hashPassword,
-  checkPasswordPolicy, loginBlocked, loginFailed, loginOk,
+  checkPasswordPolicy, loginBlocked, loginFailed, loginOk, ROLES, hasPerm,
 } from './auth.js';
+import { createAssetRouter, applyAutomatedStatus } from './assets.js';
 import { normalizeRegister, validateRegister, emptyRegister } from '../public/js/register.js';
 import { readRegisterXlsx, writeRegisterXlsx } from './excel.js';
 import * as gateway from './gateway.js';
@@ -125,7 +126,11 @@ export function createApp() {
     res.json({ id: u.id, username: u.username, display_name: u.display_name, role: u.role });
   });
   app.post('/api/auth/logout', async (req, res) => { await destroySession(req, res); res.json({ ok: true }); });
-  app.get('/api/auth/me', requireRole('viewer'), (req, res) => res.json(req.user));
+  app.get('/api/auth/me', requireRole('viewer'), (req, res) => res.json({
+    ...req.user,
+    perms: ['equipment.write', 'equipment.lifecycle', 'equipment.assign', 'equipment.operational', 'refdata.write', 'audit.read']
+      .filter((p) => hasPerm(req.user, p)),
+  }));
   app.post('/api/auth/password', requireRole('viewer'), async (req, res) => {
     const { current, next: pw } = req.body || {};
     const u = (await q('SELECT password_hash FROM users WHERE id=$1', [req.user.id])).rows[0];
@@ -329,7 +334,17 @@ export function createApp() {
     const on = Object.values(result.cameras).filter((s) => s === 'on').length;
     // บันทึกผลตรวจประจำรอบ (ระยะ B ข้อ 3)
     await audit(req, 'ping', { siteId: site.id, detail: { mode: result.mode, on, off: off.length, offline: off.slice(0, 100) } });
-    res.json({ ...result, at: new Date().toISOString() });
+    // Hybrid monitoring: เฉพาะผลจาก Gateway จริง ส่งต่อให้ทะเบียนสินทรัพย์ตาม IP (โหมดจำลองไม่แตะทะเบียน)
+    let assetsUpdated = 0;
+    if (result.mode === 'gateway') {
+      const ipStatus = {};
+      const put = (list, key, map) => { for (const d of list || []) if (d.ip && map?.[d[key]]) ipStatus[d.ip] = { on: 'ONLINE', off: 'OFFLINE' }[map[d[key]]]; };
+      put(reg.data.cameras, 'camera_name', result.cameras);
+      put(reg.data.switches, 'switch_stk', result.switches);
+      put(reg.data.nvrs, 'nvr_code', result.nvrs);
+      assetsUpdated = await applyAutomatedStatus(ipStatus, { userId: req.user.id }).catch((e) => { console.error(e); return 0; });
+    }
+    res.json({ ...result, assets_updated: assetsUpdated, at: new Date().toISOString() });
   });
 
   app.post('/api/sites/:id/cameras/:name/:action', requireRole('operator'), async (req, res) => {
@@ -351,7 +366,7 @@ export function createApp() {
     }
   });
 
-  app.get('/api/sites/:id/audit', requireRole('operator'), async (req, res) => {
+  app.get('/api/sites/:id/audit', (req, res, next) => (hasPerm(req.user, 'audit.read') ? next() : requireRole('operator')(req, res, next)), async (req, res) => {
     const site = await getSite(req, req.params.id);
     const r = await q(`SELECT at, username, action, target, detail FROM audit_log WHERE site_id=$1 ORDER BY id DESC LIMIT 200`, [site.id]);
     res.json(r.rows);
@@ -369,7 +384,7 @@ export function createApp() {
     const b = req.body || {};
     const username = String(b.username || '').trim();
     if (!/^[A-Za-z0-9._-]{3,40}$/.test(username)) throw httpError(400, 'ชื่อผู้ใช้ใช้ A–Z, 0–9, . _ - ยาว 3–40 ตัว');
-    if (!['admin', 'operator', 'viewer'].includes(b.role)) throw httpError(400, 'role ไม่ถูกต้อง');
+    if (!ROLES.includes(b.role)) throw httpError(400, 'role ไม่ถูกต้อง');
     const bad = checkPasswordPolicy(b.password);
     if (bad) throw httpError(400, bad);
     const prov = Array.isArray(b.province_ids) && b.province_ids.length ? b.province_ids.map((x) => intParam(x, 'province_ids')) : null;
@@ -384,7 +399,7 @@ export function createApp() {
     const id = intParam(req.params.id);
     const b = req.body || {};
     const sets = [], vals = [];
-    if (b.role !== undefined) { if (!['admin', 'operator', 'viewer'].includes(b.role)) throw httpError(400, 'role ไม่ถูกต้อง'); vals.push(b.role); sets.push(`role=$${vals.length}`); }
+    if (b.role !== undefined) { if (!ROLES.includes(b.role)) throw httpError(400, 'role ไม่ถูกต้อง'); vals.push(b.role); sets.push(`role=$${vals.length}`); }
     if (b.disabled !== undefined) {
       if (id === req.user.id && b.disabled) throw httpError(400, 'ปิดบัญชีตัวเองไม่ได้');
       vals.push(!!b.disabled); sets.push(`disabled=$${vals.length}`);
@@ -405,6 +420,9 @@ export function createApp() {
     await audit(req, 'user_updated', { target: r.rows[0].username, detail: { ...b, password: b.password ? '***' : undefined } });
     res.json({ ok: true });
   });
+
+  // ---------------------------------------------------------------- ทะเบียนสินทรัพย์ (API v1)
+  app.use('/api/v1', createAssetRouter());
 
   // ---------------------------------------------------------------- หน้าเว็บ
   app.use('/api', (_req, res) => res.status(404).json({ error: 'ไม่พบ API' }));

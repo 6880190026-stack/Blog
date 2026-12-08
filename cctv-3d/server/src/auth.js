@@ -6,7 +6,26 @@ import { config } from './config.js';
 
 const scrypt = promisify(crypto.scrypt);
 const COOKIE = 'cctv3d_sid';
-const ROLE_RANK = { viewer: 1, operator: 2, admin: 3 };
+// ลำดับสิทธิ์ของโมดูลผัง CCTV เดิม: asset_manager เทียบ operator, auditor เทียบ viewer
+const ROLE_RANK = { viewer: 1, auditor: 1, operator: 2, asset_manager: 2, admin: 3 };
+export const ROLES = Object.keys(ROLE_RANK);
+
+// สิทธิ์ของโมดูลทะเบียนสินทรัพย์ (BRD ข้อ 5 และ 20)
+const PERMS = {
+  'equipment.read': ['admin', 'asset_manager', 'operator', 'auditor', 'viewer'],
+  'equipment.write': ['admin', 'asset_manager'],
+  'equipment.lifecycle': ['admin', 'asset_manager'],
+  'equipment.assign': ['admin', 'asset_manager'],
+  'equipment.operational': ['admin', 'asset_manager', 'operator'],
+  'refdata.write': ['admin'],
+  'audit.read': ['admin', 'auditor'],
+};
+export const hasPerm = (user, perm) => !!user && (PERMS[perm] || []).includes(user.role);
+export const requirePerm = (perm) => (req, res, next) => {
+  if (!req.user) return res.status(401).json({ error: { code: 'UNAUTHENTICATED', message: 'กรุณาเข้าสู่ระบบ' } });
+  if (!hasPerm(req.user, perm)) return res.status(403).json({ error: { code: 'FORBIDDEN', message: 'สิทธิ์ไม่พอสำหรับคำสั่งนี้' } });
+  next();
+};
 
 export async function hashPassword(pw) {
   const salt = crypto.randomBytes(16);

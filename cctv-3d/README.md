@@ -1,7 +1,32 @@
-# CCTV 3D Floor Monitor — ชุดไฟล์ตั้งต้น แอปต้นแบบ และระบบใช้งานจริง
+# Enterprise Asset Platform + CCTV 3D Floor Monitor — ชุดไฟล์ตั้งต้น แอปต้นแบบ และระบบใช้งานจริง
 
 ชุดนี้ทำตามเอกสาร **กระบวนการกลาง: การเฝ้าระวังและบริหารจัดการกล้อง CCTV และอุปกรณ์เครือข่ายผ่านผังอาคาร 3 มิติ**
 ข้อมูลทั้งหมดในชุดนี้เป็นข้อมูลสมมติ (`DEMO-HQ`, IP `10.0.x.x`) ไม่ใช่ของไซต์จริง
+
+## Enterprise Asset & Infrastructure Management (Phase 1)
+
+ตามเอกสาร *Enterprise Asset & Infrastructure Management — Consolidated BRD & Technical Design v1.0* ระบบขยายจากการสาธิต CCTV
+เป็นทะเบียนอุปกรณ์กลางทุกประเภท หน้าแรกหลังล็อกอินคือแดชบอร์ดสินทรัพย์ ส่วนผัง CCTV 3 มิติเป็นโมดูลหนึ่งในเมนู
+
+| ส่วน | สิ่งที่ทำได้ | อ้างอิงเอกสาร |
+| --- | --- | --- |
+| ทะเบียนอุปกรณ์ | ลงทะเบียน ค้นหา (Asset Tag / Serial / ชื่อ / IP / MAC) กรอง เรียง แบ่งหน้า ดูรายละเอียดแบบแท็บ แก้ไขพร้อมกันบันทึกทับ | BR-001, ER-01..04, Screen 1–4 |
+| วงจรชีวิต | PLANNED → … → DISPOSED ตาม Transition Rule ต้องระบุเหตุผล เก็บประวัติทุกครั้ง | BR-002, BR-008, ER-09..10, Screen 5 |
+| สถานะการทำงาน | แยกจาก Lifecycle บันทึกเองได้ (Manual) และรับจาก RE-PING ผ่าน Gateway ตาม IP (Automated) | BR-006..008 |
+| สถานที่ / เจ้าของ | สถานที่แบบลำดับชั้น ไซต์ › อาคาร › ชั้น › ห้อง เชื่อมกับผัง 3 มิติ โอนย้ายพร้อมประวัติการมอบหมาย | BR-004..005, ER-06, ER-11 |
+| ข้อมูลอ้างอิง | ประเภทอุปกรณ์ (20 ประเภทตั้งต้นตามขอบเขต 4.1) ผู้ผลิต หน่วยงาน กันโครงสร้างวนซ้ำ | BR-003, ER-05, ER-07 |
+| ตัวระบุ | IP / MAC / Hostname หลายค่าต่ออุปกรณ์ ค่าหนึ่งใช้กับอุปกรณ์เดียว | ER-08 |
+| Import / Export | Excel ตรวจทุกแถวก่อน แจ้งข้อผิดพลาดรายแถว ผิดแถวเดียวไม่บันทึกเลย มีโหมดตรวจอย่างเดียว | ER-14 |
+| Dashboard | KPI ตาม Wireframe + Monitoring Coverage + Data Completeness | ER-15, ข้อ 9 |
+| สิทธิ์ | Central Admin / Asset Manager / Operator / Auditor / Read Only + จำกัดจังหวัดรายคน | BR-014, ER-13 |
+| Audit Log | ผู้กระทำ เวลา การกระทำ ข้อมูลก่อน/หลัง requestId อ่านอย่างเดียว | BR-013, ER-12 |
+
+API อยู่ที่ `/api/v1` (REST/JSON, UUID, ISO 8601, รูปแบบตอบกลับ `{data, meta}` / `{error:{code,message,details}, meta}`)
+ตาม Endpoint Catalogue ข้อ 17 และเพิ่ม `operational-status`, `transfer`, `assignments`, `audit`, `dashboard`, `equipment/import|export`
+ชุดทดสอบ `server/test/assets.test.js` ครอบคลุม UAT-01 ถึง UAT-08
+
+ยังไม่ทำ (ระยะถัดไปตาม Roadmap ข้อ 27): Inventory, Maintenance, Work Order, Notification, Reports, SSO/OIDC, Custom Attributes, Topology
+และข้อที่ต้องรอคำตอบจาก Open Questions ข้อ 26 เช่น ขอบเขต Asset Tag และ workflow อนุมัติ — ค่าเริ่มต้นที่ใช้อยู่เขียนไว้ใน `server/src/assets.js`
 
 ## ใช้งานจริง (หลายจังหวัด หลายไซต์)
 
@@ -10,7 +35,7 @@
 - **Google Cloud** (Cloud Run + Cloud SQL + Cloud Storage) สคริปต์เดียว: [`deploy/gcp/README.md`](deploy/gcp/README.md)
 - **เซิร์ฟเวอร์ของหน่วยงาน** ด้วย Docker Compose: [`deploy/README.md`](deploy/README.md)
 
-- ล็อกอิน แยกสิทธิ์ ผู้ดูแล / ผู้ปฏิบัติงาน / ผู้ดู และจำกัดจังหวัดที่เห็นได้รายคน
+- ล็อกอิน แยกสิทธิ์ 5 บทบาท และจำกัดจังหวัดที่เห็นได้รายคน
 - เลือกจังหวัด → ไซต์ แต่ละไซต์มีผังรายชั้นของตัวเอง เก็บในถังเก็บข้อมูลแบบ S3 แยกโฟลเดอร์ `<จังหวัด>/<ไซต์>/plans/F<ชั้น>/`
 - ทะเบียนอุปกรณ์เก็บใน PostgreSQL ทุกเวอร์ชัน กู้คืนได้ ไฟล์ Excel ต้นฉบับที่ IMPORT เก็บไว้ในถังด้วย
 - RE-PING และคำสั่งกล้องส่งผ่านเซิร์ฟเวอร์ไปที่ Gateway ของไซต์ Token ไม่ออกไปที่เบราว์เซอร์ ทุกคำสั่งมีบันทึกการใช้งาน
@@ -18,7 +43,7 @@
 
 | โฟลเดอร์ | ใช้ทำอะไร |
 | --- | --- |
-| `server/src/` | API (Express): ล็อกอิน, ไซต์, ทะเบียน, ผัง, Gateway, ผู้ใช้, audit log |
+| `server/src/` | API (Express): ล็อกอิน, ไซต์, ทะเบียน, ผัง, Gateway, ผู้ใช้, audit log · `assets.js` = API v1 ทะเบียนสินทรัพย์ |
 | `server/src/migrations/` | โครงสร้างฐานข้อมูล + รายชื่อ 77 จังหวัด |
 | `server/public/` | หน้าเว็บ (three.js อยู่ในเครื่อง ไม่โหลดจากอินเทอร์เน็ต) |
 | `server/test/` | ชุดทดสอบ API |

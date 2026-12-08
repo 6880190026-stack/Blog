@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>CCTV 3D Floor Monitor</title>
+  <title>Enterprise Asset Platform</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -19,11 +19,29 @@
     </form>
   </section>
 
+  <!-- แพลตฟอร์มทะเบียนสินทรัพย์ -->
+  <section id="assetView" class="shell" hidden>
+    <header class="topbar">
+      <div class="brand"><span class="logo">◈</span><div><div class="title">Enterprise Asset Platform</div><div class="subtitle">ทะเบียนอุปกรณ์และโครงสร้างพื้นฐาน</div></div></div>
+      <div class="actions">
+        <span class="who" id="whoAsset"></span>
+        <button id="btnUsers2" data-role="superadmin">ผู้ใช้</button>
+        <button id="btnLogout3">ออกจากระบบ</button>
+      </div>
+    </header>
+    <div class="shell-body">
+      <nav id="sideNav" class="sidenav" aria-label="เมนูหลัก"></nav>
+      <main id="assetMain" class="amain"></main>
+    </div>
+    <div class="alert ok flash" id="assetFlash" role="status" hidden></div>
+  </section>
+
   <!-- เลือกจังหวัด / ไซต์ -->
   <section id="pickView" class="pick" hidden>
     <header class="topbar">
       <div class="brand"><span class="logo">◈</span><div><div class="title">CCTV 3D Floor Monitor</div><div class="subtitle">เลือกจังหวัดและไซต์</div></div></div>
       <div class="actions">
+        <button id="btnPlatform" title="กลับไปทะเบียนสินทรัพย์">← ทะเบียนสินทรัพย์</button>
         <span class="who" id="whoPick"></span>
         <button id="btnUsers" data-role="superadmin">ผู้ใช้</button>
         <button id="btnLogout2">ออกจากระบบ</button>

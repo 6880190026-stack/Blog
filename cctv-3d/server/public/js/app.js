@@ -2,12 +2,13 @@
 // หลายจังหวัด หลายไซต์ · ผังเก็บในถังเก็บข้อมูลแยกโฟลเดอร์ จังหวัด/ไซต์ · ทะเบียนมีเวอร์ชัน · สั่งกล้องผ่าน Gateway ฝั่งเซิร์ฟเวอร์
 import * as THREE from '../vendor/three/three.module.min.js';
 import { OrbitControls } from '../vendor/three/addons/OrbitControls.js';
+import { mountAssets, route as assetRoute, isAssetRoute } from './assets-ui.js';
 
 // ------------------------------------------------------------------ ค่าคงที่
 const FLOOR_GAP = 11;               // ระยะห่างระหว่างชั้นในฉาก (หน่วยฉาก = เมตรตามแนวราบ)
 const COLORS = { on: 0x22c55e, off: 0xef4444, unk: 0x94a3b8, unreg: 0xa78bfa, rack: 0xf59e0b, cable: 0xfacc15, cone: 0x6cc4ff, review: 0xfbbf24 };
-const ROLE_RANK = { viewer: 1, operator: 2, admin: 3 };
-const ROLE_TH = { admin: 'ผู้ดูแล', operator: 'ผู้ปฏิบัติงาน', viewer: 'ผู้ดู' };
+const ROLE_RANK = { viewer: 1, auditor: 1, operator: 2, asset_manager: 2, admin: 3 };
+const ROLE_TH = { admin: 'Central Admin (ผู้ดูแล)', asset_manager: 'Asset Manager', operator: 'ผู้ปฏิบัติงาน', auditor: 'ผู้ตรวจสอบ (Auditor)', viewer: 'ผู้ดู (Read Only)' };
 
 // ------------------------------------------------------------------ สถานะแอป
 const state = {
@@ -65,6 +66,7 @@ function log(msg, cls = '') {
   el.className = cls;
   el.textContent = `[${fmtTime(new Date())}] ${msg}`;
   $('log').prepend(el);
+  if (cls === 'bad' && $('siteView').hidden) alert(msg); // นอกหน้าผังไม่มีแถบบันทึกให้เห็น
 }
 
 
@@ -1052,7 +1054,7 @@ async function openUsers() {
       <div class="row">
         <label>ชื่อผู้ใช้ <input type="text" id="nuName" autocomplete="off"></label>
         <label>ชื่อที่แสดง <input type="text" id="nuDisp"></label>
-        <label>สิทธิ์ <select id="nuRole"><option value="operator">ผู้ปฏิบัติงาน</option><option value="viewer">ผู้ดู</option><option value="admin">ผู้ดูแล</option></select></label>
+        <label>สิทธิ์ <select id="nuRole">${Object.entries(ROLE_TH).map(([k, t]) => `<option value="${k}" ${k === 'operator' ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       </div>
       <label>รหัสผ่านเริ่มต้น (อย่างน้อย 10 ตัว) <input type="password" id="nuPass" autocomplete="new-password"></label>
       <label>จังหวัดที่ดูแล (ไม่เลือก = ทุกจังหวัด กด Ctrl เพื่อเลือกหลายจังหวัด) <select id="nuProv" multiple size="5">${provOpts}</select></label>
@@ -1086,7 +1088,7 @@ async function openUsers() {
 
 // ------------------------------------------------------------------ ล็อกอิน
 function show(view) {
-  for (const id of ['loginView', 'pickView', 'siteView']) $(id).hidden = id !== view;
+  for (const id of ['loginView', 'pickView', 'siteView', 'assetView']) $(id).hidden = id !== view;
   if (view === 'siteView') resize();
 }
 function showLogin(msg) {
@@ -1121,6 +1123,7 @@ function applyRoles() {
   const who = `${state.me.display_name || state.me.username} · ${ROLE_TH[state.me.role]}`;
   $('whoPick').textContent = who;
   $('whoSite').textContent = who;
+  $('whoAsset').textContent = who;
 }
 
 // ------------------------------------------------------------------ เลือกจังหวัด / ไซต์
@@ -1152,7 +1155,7 @@ function renderProvinces() {
 }
 $('provList').addEventListener('click', (e) => {
   const el = e.target.closest('[data-prov]');
-  if (el) location.hash = el.dataset.prov ? `#/province/${el.dataset.prov}` : '#/';
+  if (el) location.hash = el.dataset.prov ? `#/province/${el.dataset.prov}` : '#/cctv';
 });
 $('provSearch').addEventListener('input', renderProvinces);
 $('provOnlyUsed').addEventListener('change', renderProvinces);
@@ -1232,6 +1235,7 @@ async function route() {
     state.dirty = false;
   }
   currentHash = h;
+  if (isAssetRoute(h) || !/^#\/(site|province|cctv)/.test(h)) { state.siteId = null; await assetRoute(isAssetRoute(h) ? h : '#/'); return; }
   const m = h.match(/^#\/(site|province)\/(\d+)/);
   try {
     if (m?.[1] === 'site') await openSite(Number(m[2]));
@@ -1239,7 +1243,7 @@ async function route() {
   } catch (e) {
     if (e.status === 401) return;
     log(e.message, 'bad');
-    if (m?.[1] === 'site') { alert(e.message); location.hash = '#/'; }
+    if (m?.[1] === 'site') { alert(e.message); location.hash = '#/cctv'; }
   }
 }
 window.addEventListener('hashchange', route);
@@ -1254,9 +1258,18 @@ $('btnDetect').onclick = openDetectDialog;
 $('btnSettings').onclick = openSettings;
 $('btnSave').onclick = saveRegister;
 $('btnHistory').onclick = () => openHistory();
-$('btnBack').onclick = () => { location.hash = state.meta ? `#/province/${state.meta.province_id}` : '#/'; };
+$('btnBack').onclick = () => { location.hash = state.meta ? `#/province/${state.meta.province_id}` : '#/cctv'; };
 $('btnLogout').onclick = logout;
 $('btnLogout2').onclick = logout;
+$('btnLogout3').onclick = logout;
+$('btnUsers2').onclick = openUsers;
+$('btnPlatform').onclick = () => { location.hash = '#/'; };
+mountAssets({
+  esc, showDialog, onDialogClose, show, api,
+  me: () => state.me,
+  provinces: () => state.provinces,
+  onUnauthorized: () => showLogin('หมดเวลาการใช้งาน กรุณาเข้าสู่ระบบอีกครั้ง'),
+});
 $('btnNewSite').onclick = openNewSite;
 $('btnUsers').onclick = openUsers;
 $('chkEdit').onchange = (e) => {
