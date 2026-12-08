@@ -2,13 +2,17 @@
 // หลายจังหวัด หลายไซต์ · ผังเก็บในถังเก็บข้อมูลแยกโฟลเดอร์ จังหวัด/ไซต์ · ทะเบียนมีเวอร์ชัน · สั่งกล้องผ่าน Gateway ฝั่งเซิร์ฟเวอร์
 import * as THREE from '../vendor/three/three.module.min.js';
 import { OrbitControls } from '../vendor/three/addons/OrbitControls.js';
-import { mountAssets, route as assetRoute, isAssetRoute } from './assets-ui.js';
+import { mountAssets, route as assetRoute, isAssetRoute, openPlanImport } from './assets-ui.js';
 import { parseCablePath } from './register.js';
+import { typeColor, typeColorCss, TYPE_LABEL } from './type-colors.js';
 
 // ------------------------------------------------------------------ ค่าคงที่
 const FLOOR_GAP = 11;               // ระยะห่างระหว่างชั้นในฉาก (หน่วยฉาก = เมตรตามแนวราบ)
 const isLight = () => document.documentElement.dataset.theme === 'light';
-const sceneBg = () => (isLight() ? 0xe8eef7 : 0x0b1220);
+const blueprintOn = () => state.blueprint;
+const sceneBg = () => (blueprintOn() ? (isLight() ? 0xe6eefa : 0x061a3a) : (isLight() ? 0xe8eef7 : 0x0b1220));
+/** สีเส้นผัง: โหมด blueprint ลงสีฟ้าแบบพิมพ์เขียว */
+const planTint = () => (blueprintOn() ? (isLight() ? 0x1d4ed8 : 0x7fdcff) : (isLight() ? 0x475569 : 0xffffff));
 const COLORS = { asset: 0x8b5cf6, on: 0x22c55e, off: 0xef4444, unk: 0x94a3b8, unreg: 0xa78bfa, rack: 0xf59e0b, cable: 0xfacc15, cone: 0x6cc4ff, review: 0xfbbf24 };
 const ROLE_RANK = { viewer: 1, auditor: 1, operator: 2, asset_manager: 2, admin: 3 };
 const ROLE_TH = { admin: 'Central Admin (ผู้ดูแล)', asset_manager: 'Asset Manager', operator: 'ผู้ปฏิบัติงาน', auditor: 'ผู้ตรวจสอบ (Auditor)', viewer: 'ผู้ดู (Read Only)' };
@@ -39,6 +43,8 @@ const state = {
   routing: null,                           // กล้องที่กำลังลากเส้นทางสาย (Shift+คลิกบนผัง)
   assetPoints: [],                         // จุดติดตั้งครุภัณฑ์จากทะเบียนสินทรัพย์
   showAssets: true,
+  blueprint: true,                         // BLUEPRINT: ผังเส้นสีฟ้าบนพื้นน้ำเงินแบบพิมพ์เขียว
+  hiddenTypes: new Set(),                  // ประเภทครุภัณฑ์ที่ซ่อนจากคำอธิบายสัญลักษณ์
 };
 
 const $ = (id) => document.getElementById(id);
@@ -188,16 +194,17 @@ function buildScene() {
     const y = floorY(f.floor);
     // แผ่นพื้นจาง ๆ + กรอบ
     const slab = new THREE.Mesh(new THREE.PlaneGeometry(f.width_m, f.depth_m),
-      new THREE.MeshBasicMaterial({ color: isLight() ? 0xffffff : 0x10203a, transparent: true, opacity: isLight() ? 0.4 : 0.55, depthWrite: false, side: THREE.DoubleSide }));
+      new THREE.MeshBasicMaterial({ color: blueprintOn() ? (isLight() ? 0xdbe8fb : 0x0b2a5c) : (isLight() ? 0xffffff : 0x10203a),
+        transparent: true, opacity: blueprintOn() ? 0.35 : isLight() ? 0.4 : 0.55, depthWrite: false, side: THREE.DoubleSide }));
     slab.rotation.x = -Math.PI / 2;
     slab.position.y = y - 0.02;
     g.add(slab);
     const edge = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(f.width_m, 0.01, f.depth_m)),
-      new THREE.LineBasicMaterial({ color: isLight() ? 0x0b3d7a : 0x2a5a8a }));
+      new THREE.LineBasicMaterial({ color: blueprintOn() ? (isLight() ? 0x2563eb : 0x38bdf8) : (isLight() ? 0x0b3d7a : 0x2a5a8a) }));
     edge.position.y = y;
     g.add(edge);
     // ภาพผัง
-    const planMat = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, opacity: 0.95 });
+    const planMat = new THREE.MeshBasicMaterial({ color: planTint(), transparent: true, depthWrite: false, side: THREE.DoubleSide, opacity: 0.95 });
     const plan = new THREE.Mesh(new THREE.PlaneGeometry(f.width_m, f.depth_m), planMat);
     plan.rotation.x = -Math.PI / 2;
     plan.position.y = y;
@@ -218,6 +225,14 @@ function buildScene() {
     world.add(g);
   }
 
+  if (blueprintOn() && site.floors.length) {
+    // ตารางพื้นแบบพิมพ์เขียวใต้ชั้นล่างสุด
+    const size = Math.max(...site.floors.map((f) => Math.max(f.width_m, f.depth_m))) * 1.8;
+    const grid = new THREE.GridHelper(size, Math.round(size / 2), isLight() ? 0x93b4e8 : 0x1e6fb8, isLight() ? 0xc7d8f2 : 0x0f3f7a);
+    grid.position.y = -0.3;
+    grid.material.transparent = true; grid.material.opacity = 0.6;
+    world.add(grid);
+  }
   for (const r of site.racks) addRack(r);
   for (const c of site.cameras) addCamera(c);
   for (const p of state.assetPoints) addAssetPoint(p);
@@ -238,26 +253,66 @@ function addRack(r) {
   pickables.push(m);
 }
 
-// จุดติดตั้งครุภัณฑ์ (คอมพิวเตอร์ จอ UPS เครื่องพิมพ์ ฯลฯ) สีม่วง ขนาดตามจำนวนชิ้น
+// จุดติดตั้งครุภัณฑ์: ครุภัณฑ์แต่ละชิ้นเป็นกล่องเล็กสีตามประเภท จัดเรียงรอบจุด
+const TYPE_SIZE = { C: [0.38, 0.85, 0.5], AIO: [0.6, 0.55, 0.15], NB: [0.55, 0.06, 0.4], M: [0.65, 0.45, 0.1], ML: [0.7, 0.45, 0.1],
+  U: [0.36, 0.45, 0.5], PL: [0.6, 0.35, 0.5], PC: [0.6, 0.4, 0.5], PB: [0.65, 0.3, 0.4], DP: [0.6, 0.3, 0.4], SC: [0.55, 0.15, 0.4],
+  SW: [0.8, 0.12, 0.4], SE: [0.6, 1.2, 0.8], SSD: [0.25, 0.06, 0.2], RAM: [0.3, 0.05, 0.12] };
 function addAssetPoint(p) {
   const g = floorGroups[p.floor];
   if (!g || !state.showAssets) return;
-  const n = p.items.length;
-  const h = 0.6 + Math.min(n, 12) * 0.12;
-  const m = new THREE.Mesh(new THREE.BoxGeometry(1.1, h, 1.1),
-    new THREE.MeshStandardMaterial({ color: COLORS.asset, emissive: 0x2e1065, roughness: 0.5 }));
-  m.position.copy(toScene(p.floor, p.x, p.y, h / 2));
-  m.userData = { kind: 'point', id: p.key };
-  g.add(m);
+  const items = p.items.filter((i) => !state.hiddenTypes.has(i.typeCode));
+  if (!items.length) return;
+  const cols = Math.ceil(Math.sqrt(items.length));
+  const gap = 0.75;
+  let top = 0;
+  items.forEach((it, k) => {
+    const [w, h, d] = TYPE_SIZE[it.typeCode] || [0.4, 0.4, 0.4];
+    const col = k % cols, row = Math.floor(k / cols);
+    const dx = (col - (cols - 1) / 2) * gap, dz = (row - (Math.ceil(items.length / cols) - 1) / 2) * gap;
+    const color = typeColor(it.typeCode);
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d),
+      new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: blueprintOn() && !isLight() ? 0.35 : 0.12, roughness: 0.45 }));
+    const base = toScene(p.floor, p.x, p.y, h / 2 + 0.02);
+    m.position.set(base.x + dx, base.y, base.z + dz);
+    m.userData = { kind: 'point', id: p.key, item: it.equipmentId };
+    g.add(m);
+    pickables.push(m);
+    top = Math.max(top, h);
+    if (k === 0) pointObjs[p.key] = m;
+  });
+  // ฐานจุดติดตั้ง
+  const ring = new THREE.Mesh(new THREE.RingGeometry(cols * gap * 0.55 + 0.2, cols * gap * 0.55 + 0.35, 32),
+    new THREE.MeshBasicMaterial({ color: isLight() ? 0x1d4ed8 : 0x7fdcff, transparent: true, opacity: 0.7, side: THREE.DoubleSide }));
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.copy(toScene(p.floor, p.x, p.y, 0.03));
+  g.add(ring);
   if (p.pointCode) {
-    const lab = makeTextSprite(p.pointCode, isLight() ? '#4c1d95' : '#c4b5fd');
-    lab.scale.set(4, 1.5, 1);
-    lab.position.copy(toScene(p.floor, p.x, p.y, h + 0.9));
+    const lab = makeTextSprite(p.pointCode, isLight() ? '#1e3a8a' : '#bae6fd');
+    lab.scale.set(2.4, 0.9, 1);
+    lab.position.copy(toScene(p.floor, p.x, p.y, top + 0.7));
     g.add(lab);
   }
-  pointObjs[p.key] = m;
-  pickables.push(m);
 }
+
+/** คำอธิบายสีประเภทครุภัณฑ์ (คลิกเพื่อซ่อน/แสดงประเภทนั้น) */
+function renderAssetLegend() {
+  const box = $('assetLegend');
+  if (!box) return;
+  const counts = {};
+  for (const p of state.assetPoints) for (const i of p.items) counts[i.typeCode] = (counts[i.typeCode] || 0) + 1;
+  const types = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+  box.hidden = !types.length || !state.showAssets;
+  box.innerHTML = types.map(([t, n]) => `<button type="button" data-type="${esc(t)}" class="${state.hiddenTypes.has(t) ? 'off' : ''}" title="คลิกเพื่อซ่อน/แสดง">
+    <i style="background:${typeColorCss(t)}"></i>${esc(TYPE_LABEL[t] || t)} <b>${n}</b></button>`).join('');
+}
+$('assetLegend')?.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-type]');
+  if (!b) return;
+  const t = b.dataset.type;
+  if (state.hiddenTypes.has(t)) state.hiddenTypes.delete(t); else state.hiddenTypes.add(t);
+  buildScene();
+  renderAssetLegend();
+});
 
 function addCamera(c) {
   const g = floorGroups[c.floor];
@@ -460,7 +515,8 @@ function renderList() {
     }
     for (const p of pts) {
       const sel = state.selected?.kind === 'point' && state.selected.id === p.key ? ' sel' : '';
-      html.push(`<div class="item${sel}" data-kind="point" data-id="${esc(p.key)}"><span class="dot" style="background:#8b5cf6;border-radius:2px"></span><span class="n">จุด ${esc(p.pointCode)} · ${p.items.length} ชิ้น</span><span class="ip">${esc(p.items.find((i) => i.typeCode === 'C')?.ip || p.items[0]?.ip || '')}</span></div>`);
+      const sw = [...new Set(p.items.map((i) => i.typeCode))].slice(0, 5).map((t) => `<i style="background:${typeColorCss(t)}"></i>`).join('');
+      html.push(`<div class="item${sel}" data-kind="point" data-id="${esc(p.key)}"><span class="ptsw">${sw}</span><span class="n">จุด ${esc(p.pointCode)} · ${p.items.length} ชิ้น</span><span class="ip">${esc(p.items.find((i) => i.typeCode === 'C')?.ip || p.items[0]?.ip || '')}</span></div>`);
     }
     for (const c of cams) {
       const st = c._unregistered ? 'unreg' : camStatus(c.camera_name);
@@ -827,7 +883,7 @@ function renderPointPanel(key) {
   $('panelBody').innerHTML = `<h2>จุดติดตั้ง ${esc(p.pointCode || '')}</h2>
     <div class="note">ชั้น ${p.floor} · ${esc(p.locationName || '')} · ครุภัณฑ์ ${p.items.length} รายการ</div>
     <table class="grid"><tr><th>รหัสครุภัณฑ์</th><th>ประเภท</th><th>IP</th><th>สถานะ</th></tr>
-    ${p.items.map((i) => `<tr><td><a href="#/equipment/${esc(i.equipmentId)}">${esc(i.assetTag)}</a></td><td>${esc(i.typeName)}</td>
+    ${p.items.map((i) => `<tr><td><a href="#/equipment/${esc(i.equipmentId)}">${esc(i.assetTag)}</a></td><td><i class="sw" style="background:${typeColorCss(i.typeCode)}"></i>${esc(i.typeName)}</td>
       <td>${esc(i.ip || '–')}</td><td>${esc(LC[i.lifecycle] || i.lifecycle)}</td></tr>`).join('')}</table>
     <p class="note">ข้อมูลมาจากทะเบียนครุภัณฑ์ คลิกรหัสเพื่อดูรายละเอียด เปลี่ยนสถานะ หรือโอนย้าย</p>`;
 }
@@ -986,7 +1042,8 @@ function renderViewTools() {
   const box = $('viewTools');
   if (!box) return;
   const cableTxt = { all: 'สาย: ทั้งหมด', selected: 'สาย: ที่เลือก', none: 'สาย: ซ่อน' }[state.cableMode];
-  box.innerHTML = `<button data-v="explode" class="${state.explode ? 'active' : ''}" title="กางชั้นให้ห่างกัน">EXPLODE</button>`
+  box.innerHTML = `<button data-v="blueprint" class="${state.blueprint ? 'active' : ''}" title="ผังแบบพิมพ์เขียว">BLUEPRINT</button>`
+    + `<button data-v="explode" class="${state.explode ? 'active' : ''}" title="กางชั้นให้ห่างกัน">EXPLODE</button>`
     + `<button data-v="iso" class="${state.view === 'iso' ? 'active' : ''}" title="มุมมอง 3 มิติ หมุนได้">ISO 3D</button>`
     + `<button data-v="top" class="${state.view === 'top' ? 'active' : ''}" title="มองจากด้านบนเหมือนผัง 2 มิติ">TOP 2D</button>`
     + `<button data-v="cable" title="แสดงสาย LAN ทั้งหมด / เฉพาะอุปกรณ์ที่เลือก / ซ่อน">${cableTxt}</button>`
@@ -994,7 +1051,9 @@ function renderViewTools() {
 }
 function viewCenter() {
   const f = state.floorFilter;
-  return f === 'all' ? [new THREE.Vector3(0, floorY(state.site.floors.at(-1).floor) / 2, 0), state.explode ? 140 : 95] : [new THREE.Vector3(0, floorY(f), 0), 55];
+  const span = Math.max(30, ...state.site.floors.map((x) => Math.max(x.width_m, x.depth_m)));
+  return f === 'all' ? [new THREE.Vector3(0, floorY(state.site.floors.at(-1).floor) / 2, 0), (state.explode ? 140 : 95) * span / 60]
+    : [new THREE.Vector3(0, floorY(f), 0), Math.max(28, span * 0.95)];
 }
 function setViewMode(v) {
   if (v === 'explode') {
@@ -1002,11 +1061,17 @@ function setViewMode(v) {
     buildScene();
     const [t, d] = viewCenter();
     flyTo(t, d);
+  } else if (v === 'blueprint') {
+    state.blueprint = !state.blueprint;
+    renderer?.setClearColor(sceneBg());
+    scene.fog.color.setHex(sceneBg());
+    buildScene();
   } else if (v === 'assets') {
     state.showAssets = !state.showAssets;
     if (state.selected?.kind === 'point') closePanel();
     buildScene();
     renderList();
+    renderAssetLegend();
   } else if (v === 'cable') {
     state.cableMode = { all: 'selected', selected: 'none', none: 'all' }[state.cableMode];
     applyFloorFilter();
@@ -1228,11 +1293,15 @@ function showDialog(html, buttons = []) {
   $('dialogMenu').innerHTML = buttons.map(([v, t]) => `<button value="${v}" class="primary">${esc(t)}</button>`).join('') + '<button value="close" formnovalidate>ปิด</button>';
   $('dialog').returnValue = '';
   dialogCloseFn = null;
-  if ($('dialog').open) $('dialog').close();
+  // ปิดกล่องเดิมเพื่อเปิดใหม่: เหตุการณ์ close ที่ตามมาต้องไม่ไปเรียกตัวจัดการของกล่องใหม่
+  if ($('dialog').open) { $('dialog').dataset.reopen = '1'; $('dialog').close(); }
   $('dialog').showModal();
 }
 function onDialogClose(fn) { dialogCloseFn = fn; }
+// ลิงก์ไปหน้าอื่นในกล่องข้อความ: ปิดกล่องก่อนเปลี่ยนหน้า
+$('dialogBody').addEventListener('click', (e) => { if (e.target.closest('a[href^="#/"]')) $('dialog').close(); });
 $('dialog').addEventListener('close', () => {
+  if ($('dialog').dataset.reopen) { delete $('dialog').dataset.reopen; return; }
   const fn = dialogCloseFn;
   dialogCloseFn = null;
   if (fn) fn($('dialog').returnValue);
@@ -1529,6 +1598,7 @@ async function loadAssetPoints(id) {
   $('stAssets').textContent = state.assetPoints.reduce((n, p) => n + p.items.length, 0);
   $('stAssetsBox').hidden = !state.assetPoints.length;
   buildScene();
+  renderAssetLegend();
   renderList();
   renderViewTools();
 }
@@ -1593,6 +1663,7 @@ mountAssets({
   onUnauthorized: () => showLogin('หมดเวลาการใช้งาน กรุณาเข้าสู่ระบบอีกครั้ง'),
 });
 $('btnNewSite').onclick = openNewSite;
+$('btnPlanPdf').onclick = () => openPlanImport();
 $('btnUsers').onclick = openUsers;
 $('chkEdit').onchange = (e) => {
   state.edit = e.target.checked;

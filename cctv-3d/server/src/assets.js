@@ -544,6 +544,209 @@ export function createAssetRouter() {
     }).send(buf);
   });
 
+  /** นำเข้าครุภัณฑ์ (+ หน่วยงาน/สถานที่ที่ยังไม่มี) ใน transaction เดียว ผิดแถวเดียวย้อนทั้งหมด */
+  const runImport = (req, { rows, orgSheet, locSheet, dryRun, fileName }) => tx(async (c) => {
+    const refErrors = [];
+    let createdOrgs = 0, createdLocs = 0;
+    for (const o of orgSheet) {
+      const code = s(o.org_unit_code);
+      if (!code) { refErrors.push({ row: o._row, assetTag: `OrgUnits`, errors: [{ message: 'org_unit_code ต้องกรอก' }] }); continue; }
+      if ((await c.query('SELECT 1 FROM org_units WHERE lower(org_unit_code)=lower($1)', [code])).rowCount) continue;
+      if (!hasPerm(req.user, 'refdata.write')) { refErrors.push({ row: o._row, assetTag: `OrgUnits ${code}`, errors: [{ message: 'สร้างหน่วยงานใหม่ได้เฉพาะ Central Admin' }] }); continue; }
+      const parent = s(o.parent_code) ? (await c.query('SELECT org_unit_id FROM org_units WHERE lower(org_unit_code)=lower($1)', [s(o.parent_code)])).rows[0] : null;
+      if (s(o.parent_code) && !parent) { refErrors.push({ row: o._row, assetTag: `OrgUnits ${code}`, errors: [{ message: `ไม่พบหน่วยงานแม่ ${o.parent_code}` }] }); continue; }
+      const x = (await c.query('INSERT INTO org_units (org_unit_code, org_unit_name, parent_org_unit_id) VALUES ($1,$2,$3) RETURNING org_unit_id',
+        [code.slice(0, 50), (s(o.org_unit_name) || code).slice(0, 200), parent?.org_unit_id ?? null])).rows[0];
+      await audit(c, req, { action: 'CREATE', entity: 'OrgUnit', recordId: x.org_unit_id, target: code, detail: { source: 'import' } });
+      createdOrgs++;
+    }
+    for (const l of locSheet) {
+      const code = s(l.location_code);
+      const err = (message) => refErrors.push({ row: l._row, assetTag: `Locations ${code}`, errors: [{ message }] });
+      if (!code) { err('location_code ต้องกรอก'); continue; }
+      if ((await c.query('SELECT 1 FROM locations WHERE lower(location_code)=lower($1)', [code])).rowCount) continue;
+      const type = s(l.location_type).toUpperCase() || 'OTHER';
+      if (!['SITE', 'BUILDING', 'FLOOR', 'ROOM', 'OTHER'].includes(type)) { err(`location_type ${type} ไม่ถูกต้อง`); continue; }
+      let parent = null, province = null, site = null;
+      if (s(l.parent_code)) {
+        parent = (await c.query('SELECT location_id, province_id FROM locations WHERE lower(location_code)=lower($1)', [s(l.parent_code)])).rows[0];
+        if (!parent) { err(`ไม่พบสถานที่แม่ ${l.parent_code} (เรียงแถวแม่ไว้ก่อนลูก)`); continue; }
+        province = parent.province_id;
+      } else if (s(l.province)) {
+        province = (await c.query('SELECT id FROM provinces WHERE name=$1 OR id::text=$1', [s(l.province)])).rows[0]?.id ?? null;
+        if (!province) { err(`ไม่พบจังหวัด ${l.province}`); continue; }
+      }
+      if (!inScope(req.user, province)) { err('ไม่มีสิทธิ์ในจังหวัดนี้'); continue; }
+      if (s(l.site_code)) {
+        site = (await c.query('SELECT id FROM sites WHERE lower(code)=lower($1) AND NOT archived', [s(l.site_code)])).rows[0];
+        if (!site) { err(`ไม่พบไซต์ผัง 3 มิติ ${l.site_code} — สร้างไซต์ก่อน หรือเว้นว่าง`); continue; }
+      }
+      const x = (await c.query(`INSERT INTO locations (location_code, location_name, location_type, parent_location_id, province_id, site_id, address)
+        VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING location_id`,
+      [code.slice(0, 50), (s(l.location_name) || code).slice(0, 200), type, parent?.location_id ?? null, province, site?.id ?? null, s(l.address).slice(0, 1000)])).rows[0];
+      await audit(c, req, { action: 'CREATE', entity: 'Location', recordId: x.location_id, target: code, detail: { source: 'import' } });
+      createdLocs++;
+    }
+    // มีข้อผิดพลาด = โยนออกเพื่อย้อนทุกอย่างที่สร้างไปใน transaction นี้
+    const fail = (errs) => { throw Object.assign(new Error('import-invalid'), { dryRunResult: { ok: false, rows: rows.length, errorRows: errs.length, errors: errs.slice(0, 500) } }); };
+    if (refErrors.length) fail(refErrors);
+    const refs = async (sql) => new Map((await c.query(sql)).rows.map((x) => [String(x.k).toLowerCase(), x]));
+    const types = await refs('SELECT lower(type_code) AS k, equipment_type_id AS id, is_active FROM equipment_types');
+    const mfrs = await refs('SELECT lower(manufacturer_name) AS k, manufacturer_id AS id FROM manufacturers');
+    const locs = await refs('SELECT lower(location_code) AS k, location_id AS id, province_id, is_active FROM locations');
+    const orgs = await refs('SELECT lower(org_unit_code) AS k, org_unit_id AS id, is_active FROM org_units');
+    const rowErrors = [];
+    const seen = new Set();
+    const plan = [];
+    for (const raw of rows) {
+      const errors = [];
+      const ref = (map, key, field, label) => {
+        const v = s(raw[key]);
+        if (!v) return null;
+        const hit = map.get(v.toLowerCase());
+        if (!hit) { errors.push({ field, message: `ไม่พบ${label} "${v}"` }); return null; }
+        if (hit.is_active === false) errors.push({ field, message: `${label} "${v}" ถูกปิดใช้งาน` });
+        return hit;
+      };
+      const t = ref(types, 'type_code', 'type_code', 'ประเภท');
+      const mf = ref(mfrs, 'manufacturer', 'manufacturer', 'ผู้ผลิต');
+      const loc = ref(locs, 'location_code', 'location_code', 'สถานที่');
+      const org = ref(orgs, 'owner_org_unit_code', 'owner_org_unit_code', 'หน่วยงาน');
+      if (loc && !inScope(req.user, loc.province_id)) errors.push({ field: 'location_code', message: 'ไม่มีสิทธิ์ในสถานที่นี้' });
+      if (!loc && req.user.province_ids) errors.push({ field: 'location_code', message: 'ผู้ใช้ที่ดูแลเฉพาะจังหวัดต้องระบุสถานที่' });
+      const m = readMaster({
+        assetTag: raw.asset_tag, equipmentName: raw.equipment_name, equipmentTypeId: t?.id, serialNumber: raw.serial_number,
+        manufacturerId: mf?.id, model: raw.model, description: raw.description, criticality: raw.criticality,
+        purchaseDate: raw.purchase_date, warrantyEndDate: raw.warranty_end_date, purchaseCost: raw.purchase_cost, currencyCode: raw.currency_code,
+        pointCode: raw.point_code, posFloor: raw.pos_floor, posX: raw.pos_x_m, posY: raw.pos_y_m,
+      }, errors);
+      if (!t && s(raw.type_code) === '') errors.push({ field: 'type_code', message: 'type_code ต้องกรอก' });
+      const lifecycle = s(raw.lifecycle_status) ? oneOf(errors, 'lifecycle_status', raw.lifecycle_status, LIFECYCLE) : null;
+      const idents = [['IP', raw.ip], ['MAC', raw.mac], ['HOSTNAME', raw.hostname]].filter(([, v]) => s(v))
+        .map(([ty, v]) => normIdentifier(errors, ty, v, ty.toLowerCase())).filter(Boolean);
+      const tagKey = s(raw.asset_tag).toLowerCase();
+      if (tagKey && seen.has(tagKey)) errors.push({ field: 'asset_tag', message: `Asset Tag ${raw.asset_tag} ซ้ำในไฟล์` });
+      seen.add(tagKey);
+      let existing = null;
+      if (tagKey && !errors.length) {
+        existing = (await c.query(`${EQ_SELECT} WHERE lower(e.asset_tag)=$1`, [tagKey])).rows[0] || null;
+        if (existing && req.user.province_ids && !inScope(req.user, existing.province_id)) {
+          errors.push({ field: 'asset_tag', message: `Asset Tag ${raw.asset_tag} มีอยู่แล้วในจังหวัดอื่น` }); existing = null;
+        }
+        if (existing) {
+          if (existing.lifecycle_status === 'DISPOSED') errors.push({ field: 'asset_tag', message: 'อุปกรณ์จำหน่ายแล้ว แก้ไขไม่ได้' });
+          if (lifecycle && lifecycle !== existing.lifecycle_status && !(TRANSITIONS[existing.lifecycle_status] || []).includes(lifecycle)) {
+            errors.push({ field: 'lifecycle_status', message: `เปลี่ยน ${existing.lifecycle_status} → ${lifecycle} ไม่ได้ตาม Transition Rule` });
+          }
+        } else if (lifecycle && !INITIAL_LIFECYCLE.includes(lifecycle)) {
+          errors.push({ field: 'lifecycle_status', message: `ลงทะเบียนใหม่ด้วยสถานะ ${lifecycle} ไม่ได้ (ใช้ ${INITIAL_LIFECYCLE.join('/')})` });
+        }
+        const effLoc = loc?.id ?? existing?.location_id ?? null;
+        if ((lifecycle || existing?.lifecycle_status) === 'DEPLOYED' && !effLoc) errors.push({ field: 'location_code', message: 'สถานะ DEPLOYED ต้องมีสถานที่' });
+        for (const idn of idents) {
+          const d = (await c.query(`SELECT e.asset_tag, e.equipment_id FROM equipment_identifiers i JOIN equipment e USING (equipment_id)
+            WHERE i.identifier_type=$1 AND lower(i.identifier_value)=lower($2)`, [idn.type, idn.value])).rows[0];
+          if (d && d.equipment_id !== existing?.equipment_id) errors.push({ field: idn.type.toLowerCase(), message: `${idn.type} ${idn.value} ถูกใช้กับ ${d.asset_tag} แล้ว` });
+        }
+      }
+      if (errors.length) { rowErrors.push({ row: raw._row, assetTag: raw.asset_tag || null, errors }); continue; }
+      plan.push({ m, loc, org, lifecycle, idents, existing });
+    }
+    if (rowErrors.length) fail(rowErrors);
+    let created = 0, updated = 0, unchanged = 0;
+    if (dryRun) {
+      for (const p of plan) { if (p.existing) updated++; else created++; }
+      throw Object.assign(new Error('dry-run'), { dryRunResult: { ok: true, dryRun: true, rows: rows.length, toCreate: created, toUpdateOrCheck: updated, createdOrgs, createdLocs } });
+    }
+    for (const p of plan) {
+      const reason = 'นำเข้าจาก Excel';
+      if (!p.existing) {
+        const lc = p.lifecycle || 'PLANNED';
+        const id = (await c.query(`INSERT INTO equipment (asset_tag, serial_number, equipment_name, equipment_type_id, manufacturer_id, model,
+            description, criticality, lifecycle_status, purchase_date, warranty_end_date, purchase_cost, currency_code, location_id,
+            owner_org_unit_id, created_by, updated_by, point_code, pos_floor, pos_x_m, pos_y_m)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$16,$17,$18,$19,$20) RETURNING equipment_id`,
+        [p.m.asset_tag, p.m.serial_number, p.m.equipment_name, p.m.equipment_type_id, p.m.manufacturer_id, p.m.model, p.m.description || '',
+          p.m.criticality, lc, p.m.purchase_date, p.m.warranty_end_date, p.m.purchase_cost, p.m.currency_code, p.loc?.id ?? null,
+          p.org?.id ?? null, req.user.id, p.m.point_code, p.m.pos_floor, p.m.pos_x_m, p.m.pos_y_m])).rows[0].equipment_id;
+        await writeStatus(c, req, { equipment_id: id, lifecycle_status: null }, 'LIFECYCLE', lc, { reason });
+        if (p.org) {
+          await c.query(`INSERT INTO equipment_assignments (equipment_id, assigned_to_org_unit_id, location_id, reason, created_by)
+            VALUES ($1,$2,$3,$4,$5)`, [id, p.org.id, p.loc?.id ?? null, reason, req.user.id]);
+        }
+        for (const idn of p.idents) await addIdentifier(c, id, idn, true);
+        await audit(c, req, { action: 'CREATE', entity: 'Equipment', recordId: id, target: p.m.asset_tag, after: { ...p.m, source: 'import' } });
+        created++;
+        continue;
+      }
+      const ex = p.existing;
+      let changed = false;
+      const { b, a, changed: masterChanged } = diff(comparable(ex), p.m);
+      if (masterChanged) {
+        const sets = Object.keys(a).map((key, i) => `${key}=$${i + 2}`);
+        await c.query(`UPDATE equipment SET ${sets.join(',')}, row_version=row_version+1, updated_at=now(), updated_by=$${sets.length + 2}
+          WHERE equipment_id=$1`, [ex.equipment_id, ...Object.keys(a).map((key) => p.m[key]), req.user.id]);
+        await audit(c, req, { action: 'UPDATE', entity: 'Equipment', recordId: ex.equipment_id, target: ex.asset_tag, before: b, after: a, detail: { source: 'import' } });
+        changed = true;
+      }
+      const newLoc = p.loc ? p.loc.id : ex.location_id;
+      const newOrg = p.org ? p.org.id : ex.owner_org_unit_id;
+      if (newLoc !== ex.location_id || newOrg !== ex.owner_org_unit_id) {
+        const fresh = await loadEquipment(c, req.user, ex.equipment_id);
+        await transfer(c, req, fresh, { locationId: newLoc, orgId: newOrg, reason });
+        changed = true;
+      }
+      if (p.lifecycle && p.lifecycle !== ex.lifecycle_status) {
+        const fresh = await loadEquipment(c, req.user, ex.equipment_id);
+        await transition(c, req, fresh, p.lifecycle, { reason });
+        changed = true;
+      }
+      for (const idn of p.idents) {
+        const cur = (await c.query(`SELECT identifier_value FROM equipment_identifiers WHERE equipment_id=$1 AND identifier_type=$2 AND is_primary`,
+          [ex.equipment_id, idn.type])).rows[0];
+        if (cur && cur.identifier_value.toLowerCase() === idn.value.toLowerCase()) continue;
+        const already = (await c.query(`SELECT identifier_id FROM equipment_identifiers WHERE equipment_id=$1 AND identifier_type=$2
+          AND lower(identifier_value)=lower($3)`, [ex.equipment_id, idn.type, idn.value])).rows[0];
+        if (already) {
+          await c.query('UPDATE equipment_identifiers SET is_primary=false WHERE equipment_id=$1 AND identifier_type=$2', [ex.equipment_id, idn.type]);
+          await c.query('UPDATE equipment_identifiers SET is_primary=true WHERE identifier_id=$1', [already.identifier_id]);
+        } else await addIdentifier(c, ex.equipment_id, idn, true);
+        changed = true;
+      }
+      if (changed) updated++; else unchanged++;
+    }
+    await audit(c, req, { action: 'IMPORT', entity: 'Equipment', target: String(fileName || 'excel').slice(0, 200),
+      detail: { rows: rows.length, created, updated, unchanged } });
+    return { ok: true, rows: rows.length, created, updated, unchanged, createdOrgs, createdLocs };
+  }).catch((e) => { if (e.dryRunResult) return e.dryRunResult; throw e; });
+
+  const importResponse = (req, res, summary) => {
+    if (!summary.ok) {
+      return res.status(422).json({ error: { code: 'IMPORT_VALIDATION_FAILED', message: `พบข้อผิดพลาด ${summary.errorRows} แถว ยังไม่ได้บันทึกข้อมูลใด ๆ`, details: summary },
+        meta: { requestId: req.requestId } });
+    }
+    return ok(req, res, summary);
+  };
+
+  // นำเข้าแบบ JSON (หน้าเว็บอ่าน PDF ผังกรมธนารักษ์แล้วส่งมา) — กติกาเดียวกับนำเข้า Excel
+  r.post('/equipment/import-json', requirePerm('equipment.write'), async (req, res) => {
+    const b = req.body || {};
+    const norm = (list, name, max) => {
+      if (list === undefined) return [];
+      if (!Array.isArray(list) || list.length > max) throw bad('VALIDATION_ERROR', `${name} ต้องเป็นรายการไม่เกิน ${max} แถว`);
+      return list.map((o, i) => {
+        const r0 = { _row: i + 2, _sheet: name };
+        for (const [k, v] of Object.entries(o || {})) if (/^[a-z_]{1,40}$/.test(k)) r0[k] = v === null || v === undefined ? '' : String(v).trim().slice(0, 1000);
+        return r0;
+      });
+    };
+    const rows = norm(b.equipment, 'Equipment', 5000);
+    if (!rows.length) throw bad('VALIDATION_ERROR', 'ไม่มีรายการครุภัณฑ์');
+    const summary = await runImport(req, { rows, orgSheet: norm(b.orgUnits, 'OrgUnits', 2000), locSheet: norm(b.locations, 'Locations', 2000),
+      dryRun: b.dryRun === true, fileName: s(b.fileName) || 'pdf' });
+    importResponse(req, res, summary);
+  });
+
   // ER-14: นำเข้า Excel ตรวจทุกแถวก่อน มีข้อผิดพลาดแถวใดแถวหนึ่ง = ไม่บันทึกอะไรเลย ; dryRun=true ตรวจอย่างเดียว
   r.post('/equipment/import', requirePerm('equipment.write'), upload.single('file'), async (req, res) => {
     if (!req.file) throw bad('VALIDATION_ERROR', 'ไม่พบไฟล์');
@@ -584,185 +787,8 @@ export function createAssetRouter() {
     const orgSheet = sheetRows('OrgUnits');
     const locSheet = sheetRows('Locations');
 
-    const summary = await tx(async (c) => {
-      const refErrors = [];
-      let createdOrgs = 0, createdLocs = 0;
-      for (const o of orgSheet) {
-        const code = s(o.org_unit_code);
-        if (!code) { refErrors.push({ row: o._row, assetTag: `OrgUnits`, errors: [{ message: 'org_unit_code ต้องกรอก' }] }); continue; }
-        if ((await c.query('SELECT 1 FROM org_units WHERE lower(org_unit_code)=lower($1)', [code])).rowCount) continue;
-        if (!hasPerm(req.user, 'refdata.write')) { refErrors.push({ row: o._row, assetTag: `OrgUnits ${code}`, errors: [{ message: 'สร้างหน่วยงานใหม่ได้เฉพาะ Central Admin' }] }); continue; }
-        const parent = s(o.parent_code) ? (await c.query('SELECT org_unit_id FROM org_units WHERE lower(org_unit_code)=lower($1)', [s(o.parent_code)])).rows[0] : null;
-        if (s(o.parent_code) && !parent) { refErrors.push({ row: o._row, assetTag: `OrgUnits ${code}`, errors: [{ message: `ไม่พบหน่วยงานแม่ ${o.parent_code}` }] }); continue; }
-        const x = (await c.query('INSERT INTO org_units (org_unit_code, org_unit_name, parent_org_unit_id) VALUES ($1,$2,$3) RETURNING org_unit_id',
-          [code.slice(0, 50), (s(o.org_unit_name) || code).slice(0, 200), parent?.org_unit_id ?? null])).rows[0];
-        await audit(c, req, { action: 'CREATE', entity: 'OrgUnit', recordId: x.org_unit_id, target: code, detail: { source: 'import' } });
-        createdOrgs++;
-      }
-      for (const l of locSheet) {
-        const code = s(l.location_code);
-        const err = (message) => refErrors.push({ row: l._row, assetTag: `Locations ${code}`, errors: [{ message }] });
-        if (!code) { err('location_code ต้องกรอก'); continue; }
-        if ((await c.query('SELECT 1 FROM locations WHERE lower(location_code)=lower($1)', [code])).rowCount) continue;
-        const type = s(l.location_type).toUpperCase() || 'OTHER';
-        if (!['SITE', 'BUILDING', 'FLOOR', 'ROOM', 'OTHER'].includes(type)) { err(`location_type ${type} ไม่ถูกต้อง`); continue; }
-        let parent = null, province = null, site = null;
-        if (s(l.parent_code)) {
-          parent = (await c.query('SELECT location_id, province_id FROM locations WHERE lower(location_code)=lower($1)', [s(l.parent_code)])).rows[0];
-          if (!parent) { err(`ไม่พบสถานที่แม่ ${l.parent_code} (เรียงแถวแม่ไว้ก่อนลูก)`); continue; }
-          province = parent.province_id;
-        } else if (s(l.province)) {
-          province = (await c.query('SELECT id FROM provinces WHERE name=$1 OR id::text=$1', [s(l.province)])).rows[0]?.id ?? null;
-          if (!province) { err(`ไม่พบจังหวัด ${l.province}`); continue; }
-        }
-        if (!inScope(req.user, province)) { err('ไม่มีสิทธิ์ในจังหวัดนี้'); continue; }
-        if (s(l.site_code)) {
-          site = (await c.query('SELECT id FROM sites WHERE lower(code)=lower($1) AND NOT archived', [s(l.site_code)])).rows[0];
-          if (!site) { err(`ไม่พบไซต์ผัง 3 มิติ ${l.site_code} — สร้างไซต์ก่อน หรือเว้นว่าง`); continue; }
-        }
-        const x = (await c.query(`INSERT INTO locations (location_code, location_name, location_type, parent_location_id, province_id, site_id, address)
-          VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING location_id`,
-        [code.slice(0, 50), (s(l.location_name) || code).slice(0, 200), type, parent?.location_id ?? null, province, site?.id ?? null, s(l.address).slice(0, 1000)])).rows[0];
-        await audit(c, req, { action: 'CREATE', entity: 'Location', recordId: x.location_id, target: code, detail: { source: 'import' } });
-        createdLocs++;
-      }
-      // มีข้อผิดพลาด = โยนออกเพื่อย้อนทุกอย่างที่สร้างไปใน transaction นี้
-      const fail = (errs) => { throw Object.assign(new Error('import-invalid'), { dryRunResult: { ok: false, rows: rows.length, errorRows: errs.length, errors: errs.slice(0, 500) } }); };
-      if (refErrors.length) fail(refErrors);
-      const refs = async (sql) => new Map((await c.query(sql)).rows.map((x) => [String(x.k).toLowerCase(), x]));
-      const types = await refs('SELECT lower(type_code) AS k, equipment_type_id AS id, is_active FROM equipment_types');
-      const mfrs = await refs('SELECT lower(manufacturer_name) AS k, manufacturer_id AS id FROM manufacturers');
-      const locs = await refs('SELECT lower(location_code) AS k, location_id AS id, province_id, is_active FROM locations');
-      const orgs = await refs('SELECT lower(org_unit_code) AS k, org_unit_id AS id, is_active FROM org_units');
-      const rowErrors = [];
-      const seen = new Set();
-      const plan = [];
-      for (const raw of rows) {
-        const errors = [];
-        const ref = (map, key, field, label) => {
-          const v = s(raw[key]);
-          if (!v) return null;
-          const hit = map.get(v.toLowerCase());
-          if (!hit) { errors.push({ field, message: `ไม่พบ${label} "${v}"` }); return null; }
-          if (hit.is_active === false) errors.push({ field, message: `${label} "${v}" ถูกปิดใช้งาน` });
-          return hit;
-        };
-        const t = ref(types, 'type_code', 'type_code', 'ประเภท');
-        const mf = ref(mfrs, 'manufacturer', 'manufacturer', 'ผู้ผลิต');
-        const loc = ref(locs, 'location_code', 'location_code', 'สถานที่');
-        const org = ref(orgs, 'owner_org_unit_code', 'owner_org_unit_code', 'หน่วยงาน');
-        if (loc && !inScope(req.user, loc.province_id)) errors.push({ field: 'location_code', message: 'ไม่มีสิทธิ์ในสถานที่นี้' });
-        if (!loc && req.user.province_ids) errors.push({ field: 'location_code', message: 'ผู้ใช้ที่ดูแลเฉพาะจังหวัดต้องระบุสถานที่' });
-        const m = readMaster({
-          assetTag: raw.asset_tag, equipmentName: raw.equipment_name, equipmentTypeId: t?.id, serialNumber: raw.serial_number,
-          manufacturerId: mf?.id, model: raw.model, description: raw.description, criticality: raw.criticality,
-          purchaseDate: raw.purchase_date, warrantyEndDate: raw.warranty_end_date, purchaseCost: raw.purchase_cost, currencyCode: raw.currency_code,
-          pointCode: raw.point_code, posFloor: raw.pos_floor, posX: raw.pos_x_m, posY: raw.pos_y_m,
-        }, errors);
-        if (!t && s(raw.type_code) === '') errors.push({ field: 'type_code', message: 'type_code ต้องกรอก' });
-        const lifecycle = s(raw.lifecycle_status) ? oneOf(errors, 'lifecycle_status', raw.lifecycle_status, LIFECYCLE) : null;
-        const idents = [['IP', raw.ip], ['MAC', raw.mac], ['HOSTNAME', raw.hostname]].filter(([, v]) => s(v))
-          .map(([ty, v]) => normIdentifier(errors, ty, v, ty.toLowerCase())).filter(Boolean);
-        const tagKey = s(raw.asset_tag).toLowerCase();
-        if (tagKey && seen.has(tagKey)) errors.push({ field: 'asset_tag', message: `Asset Tag ${raw.asset_tag} ซ้ำในไฟล์` });
-        seen.add(tagKey);
-        let existing = null;
-        if (tagKey && !errors.length) {
-          existing = (await c.query(`${EQ_SELECT} WHERE lower(e.asset_tag)=$1`, [tagKey])).rows[0] || null;
-          if (existing && req.user.province_ids && !inScope(req.user, existing.province_id)) {
-            errors.push({ field: 'asset_tag', message: `Asset Tag ${raw.asset_tag} มีอยู่แล้วในจังหวัดอื่น` }); existing = null;
-          }
-          if (existing) {
-            if (existing.lifecycle_status === 'DISPOSED') errors.push({ field: 'asset_tag', message: 'อุปกรณ์จำหน่ายแล้ว แก้ไขไม่ได้' });
-            if (lifecycle && lifecycle !== existing.lifecycle_status && !(TRANSITIONS[existing.lifecycle_status] || []).includes(lifecycle)) {
-              errors.push({ field: 'lifecycle_status', message: `เปลี่ยน ${existing.lifecycle_status} → ${lifecycle} ไม่ได้ตาม Transition Rule` });
-            }
-          } else if (lifecycle && !INITIAL_LIFECYCLE.includes(lifecycle)) {
-            errors.push({ field: 'lifecycle_status', message: `ลงทะเบียนใหม่ด้วยสถานะ ${lifecycle} ไม่ได้ (ใช้ ${INITIAL_LIFECYCLE.join('/')})` });
-          }
-          const effLoc = loc?.id ?? existing?.location_id ?? null;
-          if ((lifecycle || existing?.lifecycle_status) === 'DEPLOYED' && !effLoc) errors.push({ field: 'location_code', message: 'สถานะ DEPLOYED ต้องมีสถานที่' });
-          for (const idn of idents) {
-            const d = (await c.query(`SELECT e.asset_tag, e.equipment_id FROM equipment_identifiers i JOIN equipment e USING (equipment_id)
-              WHERE i.identifier_type=$1 AND lower(i.identifier_value)=lower($2)`, [idn.type, idn.value])).rows[0];
-            if (d && d.equipment_id !== existing?.equipment_id) errors.push({ field: idn.type.toLowerCase(), message: `${idn.type} ${idn.value} ถูกใช้กับ ${d.asset_tag} แล้ว` });
-          }
-        }
-        if (errors.length) { rowErrors.push({ row: raw._row, assetTag: raw.asset_tag || null, errors }); continue; }
-        plan.push({ m, loc, org, lifecycle, idents, existing });
-      }
-      if (rowErrors.length) fail(rowErrors);
-      let created = 0, updated = 0, unchanged = 0;
-      if (dryRun) {
-        for (const p of plan) { if (p.existing) updated++; else created++; }
-        throw Object.assign(new Error('dry-run'), { dryRunResult: { ok: true, dryRun: true, rows: rows.length, toCreate: created, toUpdateOrCheck: updated, createdOrgs, createdLocs } });
-      }
-      for (const p of plan) {
-        const reason = 'นำเข้าจาก Excel';
-        if (!p.existing) {
-          const lc = p.lifecycle || 'PLANNED';
-          const id = (await c.query(`INSERT INTO equipment (asset_tag, serial_number, equipment_name, equipment_type_id, manufacturer_id, model,
-              description, criticality, lifecycle_status, purchase_date, warranty_end_date, purchase_cost, currency_code, location_id,
-              owner_org_unit_id, created_by, updated_by, point_code, pos_floor, pos_x_m, pos_y_m)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$16,$17,$18,$19,$20) RETURNING equipment_id`,
-          [p.m.asset_tag, p.m.serial_number, p.m.equipment_name, p.m.equipment_type_id, p.m.manufacturer_id, p.m.model, p.m.description || '',
-            p.m.criticality, lc, p.m.purchase_date, p.m.warranty_end_date, p.m.purchase_cost, p.m.currency_code, p.loc?.id ?? null,
-            p.org?.id ?? null, req.user.id, p.m.point_code, p.m.pos_floor, p.m.pos_x_m, p.m.pos_y_m])).rows[0].equipment_id;
-          await writeStatus(c, req, { equipment_id: id, lifecycle_status: null }, 'LIFECYCLE', lc, { reason });
-          if (p.org) {
-            await c.query(`INSERT INTO equipment_assignments (equipment_id, assigned_to_org_unit_id, location_id, reason, created_by)
-              VALUES ($1,$2,$3,$4,$5)`, [id, p.org.id, p.loc?.id ?? null, reason, req.user.id]);
-          }
-          for (const idn of p.idents) await addIdentifier(c, id, idn, true);
-          await audit(c, req, { action: 'CREATE', entity: 'Equipment', recordId: id, target: p.m.asset_tag, after: { ...p.m, source: 'import' } });
-          created++;
-          continue;
-        }
-        const ex = p.existing;
-        let changed = false;
-        const { b, a, changed: masterChanged } = diff(comparable(ex), p.m);
-        if (masterChanged) {
-          const sets = Object.keys(a).map((key, i) => `${key}=$${i + 2}`);
-          await c.query(`UPDATE equipment SET ${sets.join(',')}, row_version=row_version+1, updated_at=now(), updated_by=$${sets.length + 2}
-            WHERE equipment_id=$1`, [ex.equipment_id, ...Object.keys(a).map((key) => p.m[key]), req.user.id]);
-          await audit(c, req, { action: 'UPDATE', entity: 'Equipment', recordId: ex.equipment_id, target: ex.asset_tag, before: b, after: a, detail: { source: 'import' } });
-          changed = true;
-        }
-        const newLoc = p.loc ? p.loc.id : ex.location_id;
-        const newOrg = p.org ? p.org.id : ex.owner_org_unit_id;
-        if (newLoc !== ex.location_id || newOrg !== ex.owner_org_unit_id) {
-          const fresh = await loadEquipment(c, req.user, ex.equipment_id);
-          await transfer(c, req, fresh, { locationId: newLoc, orgId: newOrg, reason });
-          changed = true;
-        }
-        if (p.lifecycle && p.lifecycle !== ex.lifecycle_status) {
-          const fresh = await loadEquipment(c, req.user, ex.equipment_id);
-          await transition(c, req, fresh, p.lifecycle, { reason });
-          changed = true;
-        }
-        for (const idn of p.idents) {
-          const cur = (await c.query(`SELECT identifier_value FROM equipment_identifiers WHERE equipment_id=$1 AND identifier_type=$2 AND is_primary`,
-            [ex.equipment_id, idn.type])).rows[0];
-          if (cur && cur.identifier_value.toLowerCase() === idn.value.toLowerCase()) continue;
-          const already = (await c.query(`SELECT identifier_id FROM equipment_identifiers WHERE equipment_id=$1 AND identifier_type=$2
-            AND lower(identifier_value)=lower($3)`, [ex.equipment_id, idn.type, idn.value])).rows[0];
-          if (already) {
-            await c.query('UPDATE equipment_identifiers SET is_primary=false WHERE equipment_id=$1 AND identifier_type=$2', [ex.equipment_id, idn.type]);
-            await c.query('UPDATE equipment_identifiers SET is_primary=true WHERE identifier_id=$1', [already.identifier_id]);
-          } else await addIdentifier(c, ex.equipment_id, idn, true);
-          changed = true;
-        }
-        if (changed) updated++; else unchanged++;
-      }
-      await audit(c, req, { action: 'IMPORT', entity: 'Equipment', target: req.file.originalname?.slice(0, 200) || 'excel',
-        detail: { rows: rows.length, created, updated, unchanged } });
-      return { ok: true, rows: rows.length, created, updated, unchanged, createdOrgs, createdLocs };
-    }).catch((e) => { if (e.dryRunResult) return e.dryRunResult; throw e; });
-    if (!summary.ok) {
-      return res.status(422).json({ error: { code: 'IMPORT_VALIDATION_FAILED', message: `พบข้อผิดพลาด ${summary.errorRows} แถว ยังไม่ได้บันทึกข้อมูลใด ๆ`, details: summary },
-        meta: { requestId: req.requestId } });
-    }
-    ok(req, res, summary);
+    const summary = await runImport(req, { rows, orgSheet, locSheet, dryRun, fileName: req.file.originalname });
+    importResponse(req, res, summary);
   });
 
   r.get('/equipment/:id', read, async (req, res) => {

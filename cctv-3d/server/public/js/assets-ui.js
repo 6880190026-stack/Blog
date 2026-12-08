@@ -10,6 +10,8 @@ const CAT_TH = { IT_NETWORK: 'IT & Network', SECURITY: 'Security', POWER: 'Elect
 const LT_TH = { SITE: 'ไซต์', BUILDING: 'อาคาร', FLOOR: 'ชั้น', ROOM: 'ห้อง', OTHER: 'อื่น ๆ' };
 const ACTION_TH = { CREATE: 'สร้าง', UPDATE: 'แก้ไข', DELETE: 'ลบ', STATUS_CHANGE: 'เปลี่ยนสถานะ', TRANSFER: 'โอนย้าย', IMPORT: 'นำเข้า', EXPORT: 'ส่งออก' };
 
+import { typeColorCss } from './type-colors.js';
+
 let H; // helper จาก app.js: { esc, showDialog, onDialogClose, me, provinces, show }
 const st = { meta: null, ref: null, lastList: '#/equipment' };
 const $ = (id) => document.getElementById(id);
@@ -158,7 +160,7 @@ async function equipmentList(h) {
     <div class="page-h"><h1>ทะเบียนครุภัณฑ์</h1>
       <div class="actions">
         <a class="btnlink" id="eqExport" href="api/v1/equipment/export?${esc(params.toString())}" download>EXPORT EXCEL</a>
-        ${perm('equipment.write') ? '<button id="eqImport">IMPORT EXCEL</button><a class="btnlink primary" href="#/equipment/new">+ ลงทะเบียนครุภัณฑ์</a>' : ''}
+        ${perm('equipment.write') ? '<button id="eqPlanPdf" class="primary">นำเข้าผัง PDF</button><button id="eqImport">IMPORT EXCEL</button><a class="btnlink primary" href="#/equipment/new">+ ลงทะเบียนครุภัณฑ์</a>' : ''}
       </div></div>
     <form id="eqFilter" class="filters">
       <input type="search" name="q" placeholder="ค้นหา Asset Tag / Serial / ชื่อ / IP / MAC" value="${esc(qs.get('q') || '')}">
@@ -202,6 +204,102 @@ async function equipmentList(h) {
     tr.onclick = (ev) => { if (!ev.target.closest('a')) location.hash = `#/equipment/${tr.dataset.go}`; };
   });
   if ($('eqImport')) $('eqImport').onclick = openImport;
+  if ($('eqPlanPdf')) $('eqPlanPdf').onclick = () => openPlanImport();
+}
+
+// ------------------------------------------------------------------ นำเข้าผัง PDF (รูปแบบกรมธนารักษ์) → blueprint 3 มิติ + ทะเบียนครุภัณฑ์
+export async function openPlanImport(state0 = null) {
+  const S = state0 || { plan: null, opts: null, fileName: '', msg: '' };
+  const provs = H.provinces();
+  const T = S.plan;
+  let body = `<h2>นำเข้าผัง PDF เป็นผังอาคาร 3 มิติ</h2>
+    <p class="note">รองรับ PDF ผังครุภัณฑ์คอมพิวเตอร์จาก AutoCAD (หน้าผังรายชั้น + ตารางจุด เช่น C.6302-0310/10.169.11.41/1A2-1)
+      ไฟล์ถูกอ่านในเบราว์เซอร์นี้ ส่งไปที่เซิร์ฟเวอร์เฉพาะภาพผังที่ตัดแล้วและรายการครุภัณฑ์</p>
+    <label class="filepick">เลือกไฟล์ PDF <input type="file" id="ppFile" accept="application/pdf,.pdf"></label>
+    <div id="ppMsg">${S.msg || ''}</div>`;
+  if (T) {
+    const o = S.opts;
+    const b = S.built;
+    body += `<div class="ppsum"><b>${esc(T.officeName)}</b> · ${esc(T.building)} · ${T.pageCount} หน้า (${esc(S.fileName)})
+      <div class="note">ชั้นที่มีผัง: ${Object.keys(T.floors).map((f) => `ชั้น ${f} (${T.floors[f].points.length} จุด)`).join(', ') || '–'}
+        · ครุภัณฑ์ ${b.equipment.length} รายการ ใน ${b.points} จุด · หน่วยงาน ${b.orgUnits.length} · สถานที่ ${b.locations.length}</div>
+      <div class="typechips">${Object.entries(b.types).sort((x, y) => y[1] - x[1]).map(([t, n]) => `<span class="tchip" style="--c:${typeColorCss(t)}">${esc(t)} ${n}</span>`).join('')}</div></div>
+      <div class="form"><div class="row">
+        <label>รหัสสำนักงาน (นำหน้ารหัสสถานที่) <input type="text" id="ppOffice" value="${esc(o.office)}" maxlength="20"></label>
+        <label>จังหวัด <select id="ppProv">${provs.map((p) => `<option value="${esc(p.name)}" ${p.name === o.province ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+        <label>รหัสอาคารในผัง 3 มิติ <input type="text" id="ppSite" value="${esc(o.siteCode)}" maxlength="40"></label>
+      </div><div class="row">
+        <label style="grid-column: span 2">ชื่ออาคาร <input type="text" id="ppSiteName" value="${esc(o.siteName)}" maxlength="200"></label>
+        <label>ความกว้างผังจริง (เมตร) <input type="number" id="ppWidth" min="5" max="500" step="0.5" value="${o.widthM}"></label>
+      </div></div>
+      ${b.warnings.length ? `<div class="alert warn"><b>คำเตือน ${b.warnings.length}</b><ul>${b.warnings.slice(0, 20).map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>` : ''}
+      <p class="note">กด "ตรวจ" เพื่อลองนำเข้าโดยยังไม่บันทึก · "นำเข้า" จะสร้างอาคารในผัง 3 มิติ (ถ้ายังไม่มี) อัปโหลดผังทุกชั้น แล้วลงทะเบียนครุภัณฑ์</p>`;
+  }
+  H.showDialog(body, T ? [['check', 'ตรวจ'], ['go', 'นำเข้า']] : []);
+  const readOpts = () => S.plan && ({ office: $('ppOffice').value.trim().toUpperCase(), province: $('ppProv').value, siteCode: $('ppSite').value.trim(),
+    siteName: $('ppSiteName').value.trim(), widthM: Number($('ppWidth').value) || 40 });
+  $('ppFile').onchange = async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const say = (t) => { const m = $('ppMsg'); if (m) m.innerHTML = `<div class="note">⏳ ${esc(t)}</div>`; };
+    try {
+      const mod = await import('./plan-import.js');
+      const plan = await mod.readPlanPdf(f, say);
+      if (!plan.entries.length) throw new Error('ไม่พบตารางครุภัณฑ์ในรูปแบบ <ประเภท>.<เลข>/<IP>/<โซน>-<จุด> ใน PDF นี้');
+      const office = plan.orgs[0].code;
+      const opts = { office, province: provs.some((p) => p.name === plan.provinceGuess) ? plan.provinceGuess : provs[0]?.name,
+        siteCode: office, siteName: plan.building, widthM: 40 };
+      openPlanImport({ plan, mod, opts, fileName: f.name, built: mod.buildImport(plan, opts), msg: '' });
+    } catch (er) { openPlanImport({ ...S, plan: null, msg: errorBox(er) }); }
+  };
+  H.onDialogClose(async (v) => {
+    if (!['check', 'go'].includes(v) || !S.plan) return;
+    const opts = readOpts();
+    const built = S.mod.buildImport(S.plan, opts);
+    const next = { ...S, opts, built };
+    const sayDone = (html) => openPlanImport({ ...next, msg: html });
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{1,39}$/.test(opts.siteCode)) return sayDone(errorBox({ message: 'รหัสอาคารใช้ A–Z 0–9 - _ ยาว 2–40 ตัว' }));
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,19}$/.test(opts.office)) return sayDone(errorBox({ message: 'รหัสสำนักงานใช้ A–Z 0–9 - _' }));
+    const payload = (dry) => ({ dryRun: dry, fileName: S.fileName, orgUnits: built.orgUnits, equipment: built.equipment,
+      locations: dry ? built.locations.map((l) => ({ ...l, site_code: '' })) : built.locations });
+    try {
+      if (v === 'check') {
+        const r = (await api('/equipment/import-json', { method: 'POST', body: payload(true) })).data;
+        return sayDone(`<div class="alert ok">ตรวจผ่าน: ลงทะเบียนใหม่ ${r.toCreate} · มีอยู่แล้ว ${r.toUpdateOrCheck} · หน่วยงานใหม่ ${r.createdOrgs} · สถานที่ใหม่ ${r.createdLocs} — กด "นำเข้า" เพื่อบันทึก</div>`);
+      }
+      openPlanImport({ ...next, msg: '<div class="note">⏳ กำลังนำเข้า…</div>' });
+      const step = (t) => { const m = $('ppMsg'); if (m) m.innerHTML = `<div class="note">⏳ ${esc(t)}</div>`; };
+      const prov = H.provinces().find((p) => p.name === opts.province);
+      const floors = Object.keys(S.plan.floors).map(Number).sort((a, b) => a - b);
+      const maxFloor = Math.max(...floors, ...built.locations.filter((l) => l.location_type === 'FLOOR').map((l) => Number(l.location_code.split('-F').pop())));
+      const dims = built.floorDims[floors[0]] || { width: opts.widthM, depth: Math.round(opts.widthM * 0.6) };
+      step('ตรวจอาคารในผัง 3 มิติ');
+      const sites = await H.api(`/sites?province=${prov.id}`);
+      let site = sites.find((x) => x.code.toLowerCase() === opts.siteCode.toLowerCase());
+      if (!site) {
+        step('สร้างอาคารในผัง 3 มิติ');
+        site = await H.api('/sites', { method: 'POST', body: { province_id: prov.id, code: opts.siteCode, name: opts.siteName || S.plan.building,
+          address: S.plan.officeName, floors: maxFloor, width_m: dims.width, depth_m: dims.depth } });
+      }
+      for (const f of floors) {
+        step(`สร้างผัง blueprint ชั้น ${f}`);
+        const blob = await S.mod.renderFloorPng(S.plan.floors[f]);
+        const fd = new FormData();
+        fd.append('file', blob, `${opts.siteCode}-F${f}.png`);
+        await H.api(`/sites/${site.id}/plans/${f}`, { method: 'POST', form: fd });
+      }
+      step('ลงทะเบียนครุภัณฑ์');
+      const r = (await api('/equipment/import-json', { method: 'POST', body: payload(false) })).data;
+      st.ref = null;
+      flash(`นำเข้าผัง ${opts.siteCode} แล้ว`);
+      sayDone(`<div class="alert ok">นำเข้าเรียบร้อย: ผัง ${floors.length} ชั้น · ครุภัณฑ์ใหม่ ${r.created} · ปรับปรุง ${r.updated} · ไม่เปลี่ยน ${r.unchanged}
+        · หน่วยงานใหม่ ${r.createdOrgs} · สถานที่ใหม่ ${r.createdLocs}<div style="margin-top:8px"><a class="btnlink primary" href="#/site/${site.id}">เปิดผัง 3 มิติ ›</a></div></div>`);
+    } catch (er) {
+      const rows = er.details?.errors || [];
+      sayDone(errorBox({ message: er.message, code: er.code }) + (rows.length ? `<div class="scroll"><table class="grid"><tr><th>แถว</th><th>รายการ</th><th>ข้อผิดพลาด</th></tr>
+        ${rows.slice(0, 50).map((x) => `<tr><td>${x.row}</td><td>${esc(x.assetTag || '')}</td><td>${x.errors.map((y) => esc(y.message)).join('<br>')}</td></tr>`).join('')}</table></div>` : ''));
+    }
+  });
 }
 
 function openImport() {

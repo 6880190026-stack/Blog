@@ -45,7 +45,7 @@ def run(*cmd):
 
 
 def transparent_plan(path):
-    """พื้นขาวเป็นโปร่งใส และเส้นดำเป็นสีน้ำเงินเทา เพื่อให้เห็นชั้นล่างทะลุ และอ่านได้ทั้งโหมดสว่าง/มืด"""
+    """พื้นขาวเป็นโปร่งใส เส้นเป็นสีขาวโปร่งตามความเข้ม ระบบลงสี blueprint ตามโหมดสว่าง/มืดเอง"""
     from PIL import Image
     im = Image.open(path).convert('RGBA')
     px = im.load()
@@ -53,11 +53,7 @@ def transparent_plan(path):
         for x in range(im.width):
             r, g, b, _ = px[x, y]
             lum = (r * 299 + g * 587 + b * 114) // 1000
-            sat = max(r, g, b) - min(r, g, b)
-            if lum > 235 and sat < 25:
-                px[x, y] = (255, 255, 255, 0)
-            elif sat < 40:          # เส้นสีดำ/เทา ของผัง
-                px[x, y] = (74, 108, 160, max(90, 255 - lum))
+            px[x, y] = (255, 255, 255, 0 if lum > 235 else max(110, 255 - lum))
     im.save(path, optimize=True)
 
 
