@@ -142,4 +142,48 @@ if (!process.env.TEST_DATABASE_URL) {
     assert.equal((await viewer.call('GET', `/api/sites/${site.id}/reports/nope`)).status, 404);
     assert.equal((await viewer.call('GET', `/api/sites/${site.id}/reports/sla?from=bad`)).status, 400);
   });
+
+  test('นำเข้าครุภัณฑ์รูปแบบผังกรมธนารักษ์: สร้างหน่วยงาน/สถานที่จากชีตเสริม และแสดงจุดบนผัง 3 มิติ', async () => {
+    const make = async (locParent) => {
+      const wb = new ExcelJS.Workbook();
+      const add = (name, cols, rows) => { const ws = wb.addWorksheet(name); ws.addRow(cols); rows.forEach((r) => ws.addRow(r)); };
+      add('OrgUnits', ['org_unit_code', 'org_unit_name', 'parent_code'], [['18010000', 'สำนักงานทดสอบ', ''], ['18010100', 'ส่วนบริหารทั่วไป', '18010000']]);
+      add('Locations', ['location_code', 'location_name', 'location_type', 'parent_code', 'province', 'site_code'],
+        [['T', 'สำนักงานทดสอบ', 'SITE', '', 'ชลบุรี', ''], ['T-B1', 'อาคาร', 'BUILDING', locParent, '', 'LCH'], ['T-1A2', 'โซน 1A2', 'ROOM', 'T-B1', '', '']]);
+      add('Equipment', ['asset_tag', 'equipment_name', 'type_code', 'lifecycle_status', 'location_code', 'owner_org_unit_code', 'ip', 'point_code', 'pos_floor', 'pos_x_m', 'pos_y_m'],
+        [['C.6302-0310', 'คอมพิวเตอร์ จุด 1A2-1', 'C', 'DEPLOYED', 'T-1A2', '18010100', '10.169.11.41', '1A2-1', 1, 12.5, 4.2],
+          ['M.6302-1310', 'จอภาพ จุด 1A2-1', 'M', 'DEPLOYED', 'T-1A2', '18010100', '', '1A2-1', 1, 12.5, 4.2],
+          ['U.6302-2310', 'UPS', 'U', 'DEPLOYED', 'T-1A2', '18010100', '', '1A2-2', 1, 3, '']]);
+      const fd = new FormData();
+      fd.append('file', new Blob([Buffer.from(await wb.xlsx.writeBuffer())]), 'kbi.xlsx');
+      return admin.call('POST', '/api/v1/equipment/import', fd);
+    };
+    const bad = await make('NOPE');
+    assert.equal(bad.status, 422);
+    assert.match(JSON.stringify(bad.body.error.details.errors), /ไม่พบสถานที่แม่ NOPE/);
+    assert.equal((await admin.call('GET', '/api/v1/org-units?q=18010000')).body.data.length, 0, 'ผิดแล้วไม่สร้างอะไรค้างไว้');
+    const half = await make('T');
+    assert.equal(half.status, 422, 'ตำแหน่งไม่ครบ 3 ค่าต้องไม่ผ่าน');
+    assert.match(JSON.stringify(half.body.error.details.errors), /ต้องมีทั้งชั้น/);
+    // แก้แถวที่ผิดแล้วนำเข้าอีกครั้ง
+    const fix = new ExcelJS.Workbook();
+    const add = (name, cols, rows) => { const ws = fix.addWorksheet(name); ws.addRow(cols); rows.forEach((r) => ws.addRow(r)); };
+    add('OrgUnits', ['org_unit_code', 'org_unit_name', 'parent_code'], [['18010000', 'สำนักงานทดสอบ', ''], ['18010100', 'ส่วนบริหารทั่วไป', '18010000']]);
+    add('Locations', ['location_code', 'location_name', 'location_type', 'parent_code', 'province', 'site_code'],
+      [['T', 'สำนักงานทดสอบ', 'SITE', '', 'ชลบุรี', ''], ['T-B1', 'อาคาร', 'BUILDING', 'T', '', 'LCH'], ['T-1A2', 'โซน 1A2', 'ROOM', 'T-B1', '', '']]);
+    add('Equipment', ['asset_tag', 'equipment_name', 'type_code', 'lifecycle_status', 'location_code', 'owner_org_unit_code', 'ip', 'point_code', 'pos_floor', 'pos_x_m', 'pos_y_m'],
+      [['C.6302-0310', 'คอมพิวเตอร์ จุด 1A2-1', 'C', 'DEPLOYED', 'T-1A2', '18010100', '10.169.11.41', '1A2-1', 1, 12.5, 4.2],
+        ['M.6302-1310', 'จอภาพ จุด 1A2-1', 'M', 'DEPLOYED', 'T-1A2', '18010100', '', '1A2-1', 1, 12.5, 4.2]]);
+    const fd = new FormData();
+    fd.append('file', new Blob([Buffer.from(await fix.xlsx.writeBuffer())]), 'kbi.xlsx');
+    const ok = await admin.call('POST', '/api/v1/equipment/import', fd);
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    assert.deepEqual([ok.body.data.created, ok.body.data.createdOrgs, ok.body.data.createdLocs], [2, 2, 3]);
+    const pts = (await viewer.call('GET', `/api/sites/${site.id}/asset-points`)).body;
+    assert.equal(pts.length, 1);
+    assert.deepEqual([pts[0].pointCode, pts[0].floor, pts[0].x, pts[0].y, pts[0].items.length], ['1A2-1', 1, 12.5, 4.2, 2]);
+    assert.equal(pts[0].items.find((i) => i.typeCode === 'C').ip, '10.169.11.41');
+    const d = (await admin.call('GET', `/api/v1/equipment?q=C.6302-0310`)).body.data[0];
+    assert.deepEqual([d.pointCode, d.posFloor, d.posX, d.posY], ['1A2-1', 1, 12.5, 4.2]);
+  });
 }

@@ -101,7 +101,7 @@ async function dashboard() {
       : '<div class="note">ยังไม่มีข้อมูล</div>';
   };
   main(`
-    <div class="page-h"><h1>ภาพรวมสินทรัพย์</h1>${perm('equipment.write') ? '<a class="btnlink primary" href="#/equipment/new">+ ลงทะเบียนอุปกรณ์</a>' : ''}</div>
+    <div class="page-h"><h1>ภาพรวมครุภัณฑ์</h1>${perm('equipment.write') ? '<a class="btnlink primary" href="#/equipment/new">+ ลงทะเบียนครุภัณฑ์</a>' : ''}</div>
     <div class="kpis">
       ${card('อุปกรณ์ทั้งหมด', k.totalAssets, '#/equipment')}
       ${card('ติดตั้งใช้งาน', k.deployed, '#/equipment?lifecycleStatus=DEPLOYED', 'ok')}
@@ -155,10 +155,10 @@ async function equipmentList(h) {
   const special = [qs.get('warrantyExpiringDays') && `ประกันหมดใน ${esc(qs.get('warrantyExpiringDays'))} วัน`, qs.get('alert') === 'true' && 'Offline / Alert']
     .filter(Boolean);
   main(`
-    <div class="page-h"><h1>ทะเบียนอุปกรณ์</h1>
+    <div class="page-h"><h1>ทะเบียนครุภัณฑ์</h1>
       <div class="actions">
         <a class="btnlink" id="eqExport" href="api/v1/equipment/export?${esc(params.toString())}" download>EXPORT EXCEL</a>
-        ${perm('equipment.write') ? '<button id="eqImport">IMPORT EXCEL</button><a class="btnlink primary" href="#/equipment/new">+ ลงทะเบียนอุปกรณ์</a>' : ''}
+        ${perm('equipment.write') ? '<button id="eqImport">IMPORT EXCEL</button><a class="btnlink primary" href="#/equipment/new">+ ลงทะเบียนครุภัณฑ์</a>' : ''}
       </div></div>
     <form id="eqFilter" class="filters">
       <input type="search" name="q" placeholder="ค้นหา Asset Tag / Serial / ชื่อ / IP / MAC" value="${esc(qs.get('q') || '')}">
@@ -181,7 +181,7 @@ async function equipmentList(h) {
         <td>${badge('cr', e.criticality)}</td><td>${esc(e.ownerOrgUnitCode || '–')}</td><td class="note">${fmtDT(e.updatedAt)}</td></tr>`).join('')}</table></div>
       <div class="pager">${pg.page > 1 ? `<a href="#" data-page="${pg.page - 1}">‹ ก่อนหน้า</a>` : ''}<span>หน้า ${pg.page} / ${Math.max(1, pg.totalPages)}</span>
         ${pg.page < pg.totalPages ? `<a href="#" data-page="${pg.page + 1}">ถัดไป ›</a>` : ''}</div>`
-    : `<div class="empty">ไม่พบอุปกรณ์${perm('equipment.write') && !params.toString() ? ' — กด "+ ลงทะเบียนอุปกรณ์" หรือ IMPORT EXCEL เพื่อเริ่ม' : ''}</div>`}`);
+    : `<div class="empty">ไม่พบอุปกรณ์${perm('equipment.write') && !params.toString() ? ' — กด "+ ลงทะเบียนครุภัณฑ์" หรือ IMPORT EXCEL เพื่อเริ่ม' : ''}</div>`}`);
   const go = (patch) => {
     const n = new URLSearchParams(qs);
     for (const [k, v] of Object.entries(patch)) { if (v) n.set(k, v); else n.delete(k); }
@@ -205,7 +205,7 @@ async function equipmentList(h) {
 }
 
 function openImport() {
-  H.showDialog(`<h2>นำเข้าทะเบียนอุปกรณ์จาก Excel</h2>
+  H.showDialog(`<h2>นำเข้าทะเบียนครุภัณฑ์จาก Excel</h2>
     <div class="form">
       <p class="note">ใช้ไฟล์จากปุ่ม EXPORT EXCEL เป็นแม่แบบ (ชีต "Equipment") · แถวที่ asset_tag ตรงกับที่มีอยู่จะถูกปรับปรุง แถวใหม่จะถูกลงทะเบียน
         · ระบบตรวจทุกแถวก่อน ถ้ามีข้อผิดพลาดแม้แถวเดียวจะไม่บันทึกอะไรเลย · ห้ามใส่รหัสผ่านอุปกรณ์ในไฟล์</p>
@@ -250,7 +250,7 @@ async function equipmentDetail(id, h) {
   const tabs = [['overview', 'ภาพรวม'], ['identifiers', `ตัวระบุ (${e.identifiers.length})`], ['ownership', 'สถานที่และเจ้าของ'], ['history', 'ประวัติสถานะ'],
     ...(canAudit ? [['audit', 'Audit']] : [])];
   main(`
-    <div class="crumb"><a href="${esc(st.lastList)}">ทะเบียนอุปกรณ์</a> › ${esc(e.assetTag)}</div>
+    <div class="crumb"><a href="${esc(st.lastList)}">ทะเบียนครุภัณฑ์</a> › ${esc(e.assetTag)}</div>
     <div class="page-h"><div><h1>${esc(e.equipmentName)}</h1>
       <div class="sum"><span class="mono tag">${esc(e.assetTag)}</span> ${esc(e.typeCode)} · ${esc(e.typeName)}
         ${badge('lc', e.lifecycleStatus)} ${badge('op', e.operationalStatus)} ${badge('cr', e.criticality)}</div></div>
@@ -271,6 +271,7 @@ async function equipmentDetail(id, h) {
     T.innerHTML = `<div class="cols"><section class="box"><h2>ข้อมูลอุปกรณ์</h2>${kv([
       ['Equipment ID', `<span class="mono">${esc(e.equipmentId)}</span>`], ['ผู้ผลิต', esc(e.manufacturerName || '–')], ['รุ่น', esc(e.model || '–')],
       ['Serial Number', `<span class="mono">${esc(e.serialNumber || '–')}</span>`], ['IP หลัก', `<span class="mono">${esc(e.primaryIp || '–')}</span>`],
+      ['จุดติดตั้งบนผัง', e.posFloor !== null ? `${esc(e.pointCode || '–')} · ชั้น ${e.posFloor} (x ${e.posX} m, y ${e.posY} m)` : esc(e.pointCode || '–')],
       ['รายละเอียด', esc(e.description || '–')]])}</section>
       <section class="box"><h2>จัดซื้อและประกัน</h2>${kv([
       ['วันที่ซื้อ', fmtD(e.purchaseDate)], ['ราคาซื้อ', money(e.purchaseCost, e.currencyCode)],
@@ -403,8 +404,8 @@ async function equipmentForm(id) {
   const e = id ? (await api(`/equipment/${id}`)).data : null;
   const v = (k, d = '') => esc(e?.[k] ?? d);
   main(`
-    <div class="crumb"><a href="${esc(st.lastList)}">ทะเบียนอุปกรณ์</a> › ${e ? `<a href="#/equipment/${e.equipmentId}">${esc(e.assetTag)}</a> › แก้ไข` : 'ลงทะเบียนอุปกรณ์'}</div>
-    <h1>${e ? `แก้ไข ${esc(e.assetTag)}` : 'ลงทะเบียนอุปกรณ์'}</h1>
+    <div class="crumb"><a href="${esc(st.lastList)}">ทะเบียนครุภัณฑ์</a> › ${e ? `<a href="#/equipment/${e.equipmentId}">${esc(e.assetTag)}</a> › แก้ไข` : 'ลงทะเบียนครุภัณฑ์'}</div>
+    <h1>${e ? `แก้ไข ${esc(e.assetTag)}` : 'ลงทะเบียนครุภัณฑ์'}</h1>
     <form id="eqForm" class="form wide" novalidate>
       <fieldset><legend>A — ข้อมูลตัวตน</legend><div class="row">
         <label>Asset Tag * <input name="assetTag" value="${v('assetTag')}" maxlength="50" required><span class="ferr" data-f="assetTag"></span></label>
@@ -432,6 +433,12 @@ async function equipmentForm(id) {
         <label>MAC <input name="mac" placeholder="AA:BB:CC:DD:EE:FF"></label>
         <label>Hostname <input name="hostname"></label>
       </div>`}</fieldset>
+      <fieldset><legend>E — จุดติดตั้งบนผัง (ไม่บังคับ)</legend><div class="row">
+        <label>รหัสจุด เช่น 1A2-1 <input name="pointCode" value="${v('pointCode')}" maxlength="40"><span class="ferr" data-f="pointCode"></span></label>
+        <label>ชั้น <input type="number" name="posFloor" value="${v('posFloor')}"><span class="ferr" data-f="posFloor"></span></label>
+        <label>x (เมตรจากซ้าย) <input type="number" step="0.1" min="0" name="posX" value="${v('posX')}"><span class="ferr" data-f="posX"></span></label>
+        <label>y (เมตรจากบน) <input type="number" step="0.1" min="0" name="posY" value="${v('posY')}"></label>
+      </div><p class="note">ใส่ครบทั้ง ชั้น x y แล้วครุภัณฑ์จะแสดงบนผังอาคาร 3 มิติของอาคารที่เชื่อมกับสถานที่</p></fieldset>
       <div id="eqFormErr"></div>
       <div class="formbar"><button class="primary" type="submit">${e ? 'บันทึกการแก้ไข' : 'ลงทะเบียน'}</button>
         <a class="btnlink" href="${e ? `#/equipment/${e.equipmentId}` : esc(st.lastList)}">ยกเลิก</a></div>
@@ -455,7 +462,8 @@ async function equipmentForm(id) {
     const val = (n) => (f[n] ? f[n].value.trim() : undefined);
     const body = {};
     for (const n of ['assetTag', 'equipmentName', 'equipmentTypeId', 'manufacturerId', 'model', 'serialNumber', 'criticality', 'description',
-      'purchaseDate', 'purchaseCost', 'currencyCode', 'warrantyEndDate']) body[n] = val(n) || null;
+      'purchaseDate', 'purchaseCost', 'currencyCode', 'warrantyEndDate', 'pointCode', 'posFloor', 'posX', 'posY']) body[n] = val(n) || null;
+    if (body.posFloor === null && val('posFloor') === '0') body.posFloor = 0;
     body.criticality = body.criticality || 'MEDIUM';
     body.description = body.description || '';
     const btn = f.querySelector('button[type=submit]');
@@ -985,11 +993,11 @@ function renderNav() {
   const me = H.me();
   const items = [
     ['dash', '#/', '▦', 'แดชบอร์ด'],
-    ['eq', '#/equipment', '☰', 'ทะเบียนอุปกรณ์'],
+    ['eq', '#/equipment', '☰', 'ทะเบียนครุภัณฑ์'],
     ['loc', '#/locations', '⌂', 'สถานที่'],
     ['inv', '#/inventory', '▤', 'เบิก-ยืม-คืน'],
     ['ref', '#/reference', '⚑', 'ข้อมูลอ้างอิง'],
-    ['cctv', '#/cctv', '◈', 'ผัง CCTV 3 มิติ'],
+    ['cctv', '#/cctv', '◈', 'ผังอาคาร 3 มิติ'],
     ...(perm('audit.read') && !me.province_ids ? [['audit', '#/audit', '✎', 'Audit Log']] : []),
   ];
   const later = ['Maintenance', 'Work Order', 'Notification'];

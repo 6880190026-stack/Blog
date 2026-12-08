@@ -122,7 +122,7 @@ button[data-armed] { background: var(--danger-line); color: #fff; }
 }
 .legend span { display: flex; align-items: center; gap: 5px; }
 .legend .cone { width: 14px; height: 10px; background: rgba(108,196,255,.45); clip-path: polygon(0 50%, 100% 0, 100% 100%); }
-.legend .box { width: 10px; height: 10px; background: var(--rack); }
+.legend i.box { width: 10px; height: 10px; background: var(--rack); padding: 0; margin: 0; border-radius: 2px; box-shadow: none; display: inline-block; }
 .legend .line { width: 16px; height: 2px; background: var(--cable); }
 .lastping { position: absolute; top: 8px; right: 12px; font-size: 12px; color: var(--muted); }
 .tooltip {

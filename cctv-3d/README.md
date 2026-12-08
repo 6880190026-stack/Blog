@@ -25,6 +25,23 @@ API อยู่ที่ `/api/v1` (REST/JSON, UUID, ISO 8601, รูปแบ�
 ตาม Endpoint Catalogue ข้อ 17 และเพิ่ม `operational-status`, `transfer`, `assignments`, `audit`, `dashboard`, `equipment/import|export`
 ชุดทดสอบ `server/test/assets.test.js` ครอบคลุม UAT-01 ถึง UAT-08
 
+### ใช้กับผังครุภัณฑ์คอมพิวเตอร์ของกรมธนารักษ์
+
+ผังจาก AutoCAD (หน้าผังรายชั้น + ตารางจุด `C.6302-0310/10.169.11.41/1A2-1`) แปลงเป็นไฟล์นำเข้าด้วย
+
+```bash
+python3 scripts/treasury_plan_import.py ผัง.pdf --office KBI --province กระบี่ --site-code KBI --width-m 40 --out ./out
+```
+
+ได้ `KBI-register.xlsx` (ชีต OrgUnits, Locations, Equipment) และภาพผัง `KBI-F<n>.png` แบบพื้นโปร่งใส แล้วในระบบ:
+
+1. ผังอาคาร 3 มิติ › + เพิ่มไซต์ รหัส `KBI` จังหวัดตามสำนักงาน จำนวนชั้นและขนาดตามที่สคริปต์พิมพ์ออกมา
+2. ผังรายชั้น › อัปโหลด `KBI-F1.png` … ทีละชั้น
+3. ทะเบียนครุภัณฑ์ › IMPORT EXCEL › `KBI-register.xlsx` (ระบบสร้างหน่วยงานและสถานที่ที่ยังไม่มีให้ก่อน)
+
+ครุภัณฑ์ที่มีตำแหน่งจะแสดงเป็นกล่องสีม่วงตามจุดบนผัง 3 มิติ คลิกเพื่อดูรายการในจุดนั้น
+ประเภทครุภัณฑ์ใช้คำย่อตามท้ายผัง (C, M, U, PL, PB, SC, SW, SSD, RAM, NB …) · รหัสหน่วยงานจับคู่กับชื่อตามลำดับที่เขียนไว้ท้ายผัง
+
 ### เพิ่มจากคลิปสาธิตระบบแหลมฉบัง
 
 | ส่วน | สิ่งที่ทำได้ |

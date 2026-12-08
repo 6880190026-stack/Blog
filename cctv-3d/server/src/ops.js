@@ -228,6 +228,29 @@ export function createOpsRouter({ getSite, currentRegister, audit, httpError, in
     res.status(201).json({ id: String(n.id), note: n.note, by: req.user.display_name || req.user.username, at: n.created_at });
   });
 
+  // จุดติดตั้งครุภัณฑ์จากทะเบียนสินทรัพย์ ที่อยู่ในสถานที่ที่เชื่อมกับไซต์นี้ (แสดงบนผัง 3 มิติ)
+  r.get('/sites/:id/asset-points', requireRole('viewer'), async (req, res) => {
+    const site = await getSite(req, req.params.id);
+    const rows = (await q(`WITH RECURSIVE sub AS (SELECT location_id FROM locations WHERE site_id=$1
+        UNION ALL SELECT l.location_id FROM locations l JOIN sub ON l.parent_location_id=sub.location_id)
+      SELECT e.equipment_id, e.asset_tag, e.equipment_name, e.lifecycle_status, e.operational_status, e.point_code, e.pos_floor, e.pos_x_m, e.pos_y_m,
+        t.type_code, t.type_name, l.location_name,
+        (SELECT identifier_value FROM equipment_identifiers i WHERE i.equipment_id=e.equipment_id AND i.identifier_type='IP' ORDER BY is_primary DESC LIMIT 1) AS ip
+      FROM equipment e JOIN equipment_types t USING (equipment_type_id) LEFT JOIN locations l ON l.location_id=e.location_id
+      WHERE e.location_id IN (SELECT location_id FROM sub) AND e.pos_floor IS NOT NULL AND e.lifecycle_status <> 'DISPOSED'
+      ORDER BY e.pos_floor, e.point_code, t.type_code, e.asset_tag LIMIT 5000`, [site.id])).rows;
+    const points = new Map();
+    for (const x of rows) {
+      const key = `${x.pos_floor}|${x.point_code || `${x.pos_x_m},${x.pos_y_m}`}`;
+      if (!points.has(key)) {
+        points.set(key, { key, pointCode: x.point_code || '', floor: x.pos_floor, x: Number(x.pos_x_m), y: Number(x.pos_y_m), locationName: x.location_name, items: [] });
+      }
+      points.get(key).items.push({ equipmentId: x.equipment_id, assetTag: x.asset_tag, name: x.equipment_name, typeCode: x.type_code, typeName: x.type_name,
+        ip: x.ip, lifecycle: x.lifecycle_status, operational: x.operational_status });
+    }
+    res.json([...points.values()]);
+  });
+
   r.get('/sites/:id/reports/:type', requireRole('viewer'), async (req, res) => {
     const site = await getSite(req, req.params.id);
     if (!REPORT_TYPES[req.params.type]) throw httpError(404, 'ไม่พบรายงาน');

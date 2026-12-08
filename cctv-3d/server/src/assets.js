@@ -130,6 +130,7 @@ function diff(before, after) {
 
 /** แถวจากฐานข้อมูลในรูปที่เทียบกับค่าที่ผู้ใช้ส่งมาได้ */
 const comparable = (e) => ({ ...e, purchase_date: day(e.purchase_date), warranty_end_date: day(e.warranty_end_date),
+  pos_x_m: e.pos_x_m === null ? null : Number(e.pos_x_m), pos_y_m: e.pos_y_m === null ? null : Number(e.pos_y_m),
   purchase_cost: e.purchase_cost === null ? null : Number(e.purchase_cost) });
 
 // ------------------------------------------------------------------ คิวรีอุปกรณ์
@@ -176,6 +177,10 @@ const toApi = (r) => ({
   ownerOrgUnitCode: r.org_unit_code,
   ownerOrgUnitName: r.org_unit_name,
   primaryIp: r.primary_ip,
+  pointCode: r.point_code ?? null,
+  posFloor: r.pos_floor ?? null,
+  posX: r.pos_x_m === null || r.pos_x_m === undefined ? null : Number(r.pos_x_m),
+  posY: r.pos_y_m === null || r.pos_y_m === undefined ? null : Number(r.pos_y_m),
   version: r.row_version,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
@@ -242,6 +247,18 @@ function readMaster(b, errors, { partial = false } = {}) {
   if (has('purchaseDate')) out.purchase_date = dateField(errors, 'purchaseDate', b.purchaseDate);
   if (has('warrantyEndDate')) out.warranty_end_date = dateField(errors, 'warrantyEndDate', b.warrantyEndDate);
   if (has('purchaseCost')) out.purchase_cost = money(errors, 'purchaseCost', b.purchaseCost);
+  if (has('pointCode')) out.point_code = str(errors, 'pointCode', b.pointCode, { max: 40, pattern: /^[\p{L}\p{N}][\p{L}\p{N}._/-]*$/u, label: 'รหัสจุดติดตั้ง' });
+  if (has('posFloor') || has('posX') || has('posY')) {
+    const raw = [b.posFloor, b.posX, b.posY].map((v) => s(v));
+    if (raw.every((v) => v === '')) { out.pos_floor = null; out.pos_x_m = null; out.pos_y_m = null; }
+    else if (raw.some((v) => v === '')) errors.push({ field: 'posFloor', message: 'ตำแหน่งบนผังต้องมีทั้งชั้น, x และ y' });
+    else {
+      const [f, x, y] = raw.map(Number);
+      if (!Number.isInteger(f) || f < -20 || f > 300) errors.push({ field: 'posFloor', message: 'ชั้นต้องเป็นจำนวนเต็ม' });
+      if (!(x >= 0 && x <= 5000) || !(y >= 0 && y <= 5000)) errors.push({ field: 'posX', message: 'พิกัด x, y ต้องเป็นเมตร 0–5000' });
+      out.pos_floor = f; out.pos_x_m = Math.round(x * 100) / 100; out.pos_y_m = Math.round(y * 100) / 100;
+    }
+  }
   if (has('currencyCode')) out.currency_code = (str(errors, 'currencyCode', b.currencyCode, { max: 3, pattern: /^[A-Z]{3}$/i }) || 'THB').toUpperCase();
   if (out.purchase_date && out.warranty_end_date && out.warranty_end_date < out.purchase_date) {
     errors.push({ field: 'warrantyEndDate', message: 'วันสิ้นสุดประกันต้องไม่ก่อนวันที่ซื้อ' });
@@ -354,7 +371,7 @@ function buildSearch(user, query) {
 // ------------------------------------------------------------------ Excel
 const XLSX_COLS = ['asset_tag', 'equipment_name', 'type_code', 'serial_number', 'manufacturer', 'model', 'criticality', 'lifecycle_status',
   'operational_status', 'location_code', 'owner_org_unit_code', 'purchase_date', 'warranty_end_date', 'purchase_cost', 'currency_code',
-  'ip', 'mac', 'hostname', 'description'];
+  'ip', 'mac', 'hostname', 'description', 'point_code', 'pos_floor', 'pos_x_m', 'pos_y_m'];
 function cellText(v) {
   if (v === null || v === undefined) return '';
   if (v instanceof Date) return v.toISOString().slice(0, 10);
@@ -463,10 +480,11 @@ export function createAssetRouter() {
       await assertUniqueTag(c, m.asset_tag);
       const row = (await c.query(`INSERT INTO equipment (asset_tag, serial_number, equipment_name, equipment_type_id, manufacturer_id, model,
           description, criticality, lifecycle_status, purchase_date, warranty_end_date, purchase_cost, currency_code, location_id,
-          owner_org_unit_id, created_by, updated_by)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$16) RETURNING equipment_id`,
+          owner_org_unit_id, created_by, updated_by, point_code, pos_floor, pos_x_m, pos_y_m)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$16,$17,$18,$19,$20) RETURNING equipment_id`,
       [m.asset_tag, m.serial_number, m.equipment_name, m.equipment_type_id, m.manufacturer_id, m.model, m.description || '',
-        m.criticality, lifecycle, m.purchase_date, m.warranty_end_date, m.purchase_cost, m.currency_code, locationId, orgId, req.user.id])).rows[0];
+        m.criticality, lifecycle, m.purchase_date, m.warranty_end_date, m.purchase_cost, m.currency_code, locationId, orgId, req.user.id,
+        m.point_code, m.pos_floor, m.pos_x_m, m.pos_y_m])).rows[0];
       const id = row.equipment_id;
       await writeStatus(c, req, { equipment_id: id, lifecycle_status: null }, 'LIFECYCLE', lifecycle, { reason: s(b.reason) || 'ลงทะเบียนอุปกรณ์' });
       if (orgId) {
@@ -513,6 +531,7 @@ export function createAssetRouter() {
         purchase_cost: x.purchase_cost === null ? '' : Number(x.purchase_cost), currency_code: x.currency_code,
         ip: idMap.get(`${x.equipment_id}:IP`) || '', mac: idMap.get(`${x.equipment_id}:MAC`) || '',
         hostname: idMap.get(`${x.equipment_id}:HOSTNAME`) || '', description: x.description || '',
+        point_code: x.point_code || '', pos_floor: x.pos_floor ?? '', pos_x_m: x.pos_x_m === null ? '' : Number(x.pos_x_m), pos_y_m: x.pos_y_m === null ? '' : Number(x.pos_y_m),
       });
     }
     ws.dataValidations.add('G2:G50000', { type: 'list', allowBlank: true, formulae: [`"${CRITICALITY.join(',')}"`] });
@@ -547,7 +566,69 @@ export function createAssetRouter() {
     });
     if (rows.length > 5000) throw bad('TOO_MANY_ROWS', 'นำเข้าได้ครั้งละไม่เกิน 5,000 แถว');
 
+    // ชีตเสริม (ไม่บังคับ): OrgUnits และ Locations สร้างหน่วยงาน/สถานที่ที่ยังไม่มีก่อนนำเข้าครุภัณฑ์
+    const sheetRows = (name) => {
+      const w = wb.getWorksheet(name);
+      if (!w) return [];
+      const hd = [];
+      w.getRow(1).eachCell({ includeEmpty: true }, (cell, i) => { hd[i] = cellText(cell.value).toLowerCase(); });
+      const out = [];
+      w.eachRow({ includeEmpty: false }, (row, n) => {
+        if (n === 1) return;
+        const o = { _row: n, _sheet: name };
+        row.eachCell({ includeEmpty: true }, (cell, i) => { if (hd[i]) o[hd[i]] = cellText(cell.value); });
+        if (Object.entries(o).some(([k, v]) => !k.startsWith('_') && v !== '')) out.push(o);
+      });
+      return out.slice(0, 2000);
+    };
+    const orgSheet = sheetRows('OrgUnits');
+    const locSheet = sheetRows('Locations');
+
     const summary = await tx(async (c) => {
+      const refErrors = [];
+      let createdOrgs = 0, createdLocs = 0;
+      for (const o of orgSheet) {
+        const code = s(o.org_unit_code);
+        if (!code) { refErrors.push({ row: o._row, assetTag: `OrgUnits`, errors: [{ message: 'org_unit_code ต้องกรอก' }] }); continue; }
+        if ((await c.query('SELECT 1 FROM org_units WHERE lower(org_unit_code)=lower($1)', [code])).rowCount) continue;
+        if (!hasPerm(req.user, 'refdata.write')) { refErrors.push({ row: o._row, assetTag: `OrgUnits ${code}`, errors: [{ message: 'สร้างหน่วยงานใหม่ได้เฉพาะ Central Admin' }] }); continue; }
+        const parent = s(o.parent_code) ? (await c.query('SELECT org_unit_id FROM org_units WHERE lower(org_unit_code)=lower($1)', [s(o.parent_code)])).rows[0] : null;
+        if (s(o.parent_code) && !parent) { refErrors.push({ row: o._row, assetTag: `OrgUnits ${code}`, errors: [{ message: `ไม่พบหน่วยงานแม่ ${o.parent_code}` }] }); continue; }
+        const x = (await c.query('INSERT INTO org_units (org_unit_code, org_unit_name, parent_org_unit_id) VALUES ($1,$2,$3) RETURNING org_unit_id',
+          [code.slice(0, 50), (s(o.org_unit_name) || code).slice(0, 200), parent?.org_unit_id ?? null])).rows[0];
+        await audit(c, req, { action: 'CREATE', entity: 'OrgUnit', recordId: x.org_unit_id, target: code, detail: { source: 'import' } });
+        createdOrgs++;
+      }
+      for (const l of locSheet) {
+        const code = s(l.location_code);
+        const err = (message) => refErrors.push({ row: l._row, assetTag: `Locations ${code}`, errors: [{ message }] });
+        if (!code) { err('location_code ต้องกรอก'); continue; }
+        if ((await c.query('SELECT 1 FROM locations WHERE lower(location_code)=lower($1)', [code])).rowCount) continue;
+        const type = s(l.location_type).toUpperCase() || 'OTHER';
+        if (!['SITE', 'BUILDING', 'FLOOR', 'ROOM', 'OTHER'].includes(type)) { err(`location_type ${type} ไม่ถูกต้อง`); continue; }
+        let parent = null, province = null, site = null;
+        if (s(l.parent_code)) {
+          parent = (await c.query('SELECT location_id, province_id FROM locations WHERE lower(location_code)=lower($1)', [s(l.parent_code)])).rows[0];
+          if (!parent) { err(`ไม่พบสถานที่แม่ ${l.parent_code} (เรียงแถวแม่ไว้ก่อนลูก)`); continue; }
+          province = parent.province_id;
+        } else if (s(l.province)) {
+          province = (await c.query('SELECT id FROM provinces WHERE name=$1 OR id::text=$1', [s(l.province)])).rows[0]?.id ?? null;
+          if (!province) { err(`ไม่พบจังหวัด ${l.province}`); continue; }
+        }
+        if (!inScope(req.user, province)) { err('ไม่มีสิทธิ์ในจังหวัดนี้'); continue; }
+        if (s(l.site_code)) {
+          site = (await c.query('SELECT id FROM sites WHERE lower(code)=lower($1) AND NOT archived', [s(l.site_code)])).rows[0];
+          if (!site) { err(`ไม่พบไซต์ผัง 3 มิติ ${l.site_code} — สร้างไซต์ก่อน หรือเว้นว่าง`); continue; }
+        }
+        const x = (await c.query(`INSERT INTO locations (location_code, location_name, location_type, parent_location_id, province_id, site_id, address)
+          VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING location_id`,
+        [code.slice(0, 50), (s(l.location_name) || code).slice(0, 200), type, parent?.location_id ?? null, province, site?.id ?? null, s(l.address).slice(0, 1000)])).rows[0];
+        await audit(c, req, { action: 'CREATE', entity: 'Location', recordId: x.location_id, target: code, detail: { source: 'import' } });
+        createdLocs++;
+      }
+      // มีข้อผิดพลาด = โยนออกเพื่อย้อนทุกอย่างที่สร้างไปใน transaction นี้
+      const fail = (errs) => { throw Object.assign(new Error('import-invalid'), { dryRunResult: { ok: false, rows: rows.length, errorRows: errs.length, errors: errs.slice(0, 500) } }); };
+      if (refErrors.length) fail(refErrors);
       const refs = async (sql) => new Map((await c.query(sql)).rows.map((x) => [String(x.k).toLowerCase(), x]));
       const types = await refs('SELECT lower(type_code) AS k, equipment_type_id AS id, is_active FROM equipment_types');
       const mfrs = await refs('SELECT lower(manufacturer_name) AS k, manufacturer_id AS id FROM manufacturers');
@@ -576,6 +657,7 @@ export function createAssetRouter() {
           assetTag: raw.asset_tag, equipmentName: raw.equipment_name, equipmentTypeId: t?.id, serialNumber: raw.serial_number,
           manufacturerId: mf?.id, model: raw.model, description: raw.description, criticality: raw.criticality,
           purchaseDate: raw.purchase_date, warrantyEndDate: raw.warranty_end_date, purchaseCost: raw.purchase_cost, currencyCode: raw.currency_code,
+          pointCode: raw.point_code, posFloor: raw.pos_floor, posX: raw.pos_x_m, posY: raw.pos_y_m,
         }, errors);
         if (!t && s(raw.type_code) === '') errors.push({ field: 'type_code', message: 'type_code ต้องกรอก' });
         const lifecycle = s(raw.lifecycle_status) ? oneOf(errors, 'lifecycle_status', raw.lifecycle_status, LIFECYCLE) : null;
@@ -609,13 +691,11 @@ export function createAssetRouter() {
         if (errors.length) { rowErrors.push({ row: raw._row, assetTag: raw.asset_tag || null, errors }); continue; }
         plan.push({ m, loc, org, lifecycle, idents, existing });
       }
-      if (rowErrors.length) {
-        return { ok: false, rows: rows.length, errorRows: rowErrors.length, errors: rowErrors.slice(0, 500) };
-      }
+      if (rowErrors.length) fail(rowErrors);
       let created = 0, updated = 0, unchanged = 0;
       if (dryRun) {
         for (const p of plan) { if (p.existing) updated++; else created++; }
-        throw Object.assign(new Error('dry-run'), { dryRunResult: { ok: true, dryRun: true, rows: rows.length, toCreate: created, toUpdateOrCheck: updated } });
+        throw Object.assign(new Error('dry-run'), { dryRunResult: { ok: true, dryRun: true, rows: rows.length, toCreate: created, toUpdateOrCheck: updated, createdOrgs, createdLocs } });
       }
       for (const p of plan) {
         const reason = 'นำเข้าจาก Excel';
@@ -623,11 +703,11 @@ export function createAssetRouter() {
           const lc = p.lifecycle || 'PLANNED';
           const id = (await c.query(`INSERT INTO equipment (asset_tag, serial_number, equipment_name, equipment_type_id, manufacturer_id, model,
               description, criticality, lifecycle_status, purchase_date, warranty_end_date, purchase_cost, currency_code, location_id,
-              owner_org_unit_id, created_by, updated_by)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$16) RETURNING equipment_id`,
+              owner_org_unit_id, created_by, updated_by, point_code, pos_floor, pos_x_m, pos_y_m)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$16,$17,$18,$19,$20) RETURNING equipment_id`,
           [p.m.asset_tag, p.m.serial_number, p.m.equipment_name, p.m.equipment_type_id, p.m.manufacturer_id, p.m.model, p.m.description || '',
             p.m.criticality, lc, p.m.purchase_date, p.m.warranty_end_date, p.m.purchase_cost, p.m.currency_code, p.loc?.id ?? null,
-            p.org?.id ?? null, req.user.id])).rows[0].equipment_id;
+            p.org?.id ?? null, req.user.id, p.m.point_code, p.m.pos_floor, p.m.pos_x_m, p.m.pos_y_m])).rows[0].equipment_id;
           await writeStatus(c, req, { equipment_id: id, lifecycle_status: null }, 'LIFECYCLE', lc, { reason });
           if (p.org) {
             await c.query(`INSERT INTO equipment_assignments (equipment_id, assigned_to_org_unit_id, location_id, reason, created_by)
@@ -676,7 +756,7 @@ export function createAssetRouter() {
       }
       await audit(c, req, { action: 'IMPORT', entity: 'Equipment', target: req.file.originalname?.slice(0, 200) || 'excel',
         detail: { rows: rows.length, created, updated, unchanged } });
-      return { ok: true, rows: rows.length, created, updated, unchanged };
+      return { ok: true, rows: rows.length, created, updated, unchanged, createdOrgs, createdLocs };
     }).catch((e) => { if (e.dryRunResult) return e.dryRunResult; throw e; });
     if (!summary.ok) {
       return res.status(422).json({ error: { code: 'IMPORT_VALIDATION_FAILED', message: `พบข้อผิดพลาด ${summary.errorRows} แถว ยังไม่ได้บันทึกข้อมูลใด ๆ`, details: summary },
@@ -938,7 +1018,7 @@ export function createAssetRouter() {
   function readType(b, errors, partial) {
     const o = {};
     const has = (k) => !partial || k in b;
-    if (has('typeCode')) o.type_code = (str(errors, 'typeCode', b.typeCode, { required: true, max: 30, pattern: /^[A-Za-z0-9_]{2,30}$/, label: 'รหัสประเภท' }) || '').toUpperCase();
+    if (has('typeCode')) o.type_code = (str(errors, 'typeCode', b.typeCode, { required: true, max: 30, pattern: /^[A-Za-z0-9_]{1,30}$/, label: 'รหัสประเภท' }) || '').toUpperCase();
     if (has('typeName')) o.type_name = str(errors, 'typeName', b.typeName, { required: true, max: 100, label: 'ชื่อประเภท' });
     if (has('parentTypeId')) o.parent_type_id = uuidField(errors, 'parentTypeId', b.parentTypeId);
     if (has('category')) o.category = oneOf(errors, 'category', b.category, CATEGORIES, { def: 'OTHER' });

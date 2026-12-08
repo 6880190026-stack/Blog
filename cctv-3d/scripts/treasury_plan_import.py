@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""แปลง PDF ผังครุภัณฑ์คอมพิวเตอร์รูปแบบกรมธนารักษ์ (ผังรายชั้น + ตารางจุดติดตั้ง จาก AutoCAD)
+เป็นไฟล์ที่นำเข้าระบบได้ทันที:
+
+  <out>/<office>-register.xlsx   ชีต OrgUnits, Locations, Equipment  → เมนูทะเบียนครุภัณฑ์ › IMPORT EXCEL
+  <out>/<office>-F<n>.png        ภาพผังแต่ละชั้น (ตัดกรอบชื่อเรื่องออก) → ผังอาคาร 3 มิติ › ผังรายชั้น
+
+รูปแบบที่อ่านได้
+  - หน้าผัง: มีป้ายโซน 1A1..1B4 และเลขจุดตัวใหญ่ 1, 2, 3 …
+  - หน้าตาราง: รายการ "<ลำดับ>) <ประเภท>.<ปีเดือน>-<เลข>/<IP หรือ ->/<โซน>-<จุด>" เช่น C.6302-0310/10.169.11.41/1A2-1
+  - ท้ายผัง: "สถานที่ : <อาคาร> / ชั้น N", "หน่วยงาน : ...", "รหัสหน่วยงาน : ..."
+
+ต้องมี poppler-utils (pdftotext, pdftoppm) และ openpyxl
+  python3 treasury_plan_import.py ผัง.pdf --office KBI --province กระบี่ --site-code KBI --width-m 40 --out ./out
+"""
+import argparse
+import html
+import os
+import re
+import subprocess
+import sys
+from collections import Counter, defaultdict
+
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill
+
+TYPE_NAMES = {
+    'C': 'คอมพิวเตอร์', 'M': 'จอภาพ', 'ML': 'จอภาพ LED', 'AIO': 'คอมพิวเตอร์ All in One', 'NB': 'โน้ตบุ๊ก', 'TB': 'แท็บเล็ต',
+    'PP': 'Pocket PC', 'SE': 'เครื่องแม่ข่าย', 'TS': 'Terminal Server', 'ST': 'Storage', 'NAS': 'NAS', 'ED': 'External Disk',
+    'SSD': 'SSD', 'RAM': 'หน่วยความจำ RAM', 'TAPE': 'Tape Device', 'H': 'Hub', 'SW': 'Switch', 'R': 'Router', 'MO': 'Modem',
+    'ME': 'Media Converter', 'IP': 'IP Sharing', 'WM': 'Wireless Mesh', 'RA': 'Rack', 'SSL': 'SSL VPN', 'IDS': 'IDS', 'IPS': 'IPS',
+    'SR': 'เครื่องอ่านบัตรสมาร์ทการ์ด', 'HC': 'เครื่องสแกนบาร์โค้ด', 'PL': 'เครื่องพิมพ์เลเซอร์', 'PC': 'เครื่องพิมพ์สี',
+    'DP': 'เครื่องพิมพ์ดอทเมตริกซ์', 'PB': 'เครื่องพิมพ์สมุดคู่ฝาก', 'PT': 'เครื่องพิมพ์บาร์โค้ด', 'PO': 'พล็อตเตอร์', 'SC': 'สแกนเนอร์',
+    'COPY': 'เครื่องถ่ายเอกสาร', 'PJ': 'โปรเจคเตอร์', 'SB': 'Smart Board', 'U': 'UPS',
+}
+# อุปกรณ์ที่ติดตั้งกับคอมพิวเตอร์ในจุดเดียวกัน
+ATTACHED = {'M', 'ML', 'SSD', 'RAM', 'U'}
+ENTRY = re.compile(r'\b([A-Z]{1,5})\s?\.?\s?(\d{4}-\d{3,5})\s*/\s*([0-9.]+|-)\s*/\s*(\d+[A-Z]\d+)-(\d+)\b')
+IPV4 = re.compile(r'^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$')
+ZONE = re.compile(r'^(\d+)([A-Z])(\d+)$')
+
+
+def run(*cmd):
+    return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+
+
+def transparent_plan(path):
+    """พื้นขาวเป็นโปร่งใส และเส้นดำเป็นสีน้ำเงินเทา เพื่อให้เห็นชั้นล่างทะลุ และอ่านได้ทั้งโหมดสว่าง/มืด"""
+    from PIL import Image
+    im = Image.open(path).convert('RGBA')
+    px = im.load()
+    for y in range(im.height):
+        for x in range(im.width):
+            r, g, b, _ = px[x, y]
+            lum = (r * 299 + g * 587 + b * 114) // 1000
+            sat = max(r, g, b) - min(r, g, b)
+            if lum > 235 and sat < 25:
+                px[x, y] = (255, 255, 255, 0)
+            elif sat < 40:          # เส้นสีดำ/เทา ของผัง
+                px[x, y] = (74, 108, 160, max(90, 255 - lum))
+    im.save(path, optimize=True)
+
+
+def page_words(pdf):
+    """[(page_no, width, height, [(text, x0, y0, x1, y1)])] จาก pdftotext -bbox"""
+    out = run('pdftotext', '-bbox', pdf, '-')
+    pages = []
+    for n, chunk in enumerate(re.split(r'<page ', out)[1:], 1):
+        w, h = map(float, re.search(r'width="([\d.]+)" height="([\d.]+)"', chunk).groups())
+        words = [(html.unescape(t), float(a), float(b), float(c), float(d))
+                 for a, b, c, d, t in re.findall(r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">([^<]*)</word>', chunk)]
+        pages.append((n, w, h, words))
+    return pages
+
+
+def page_text(pdf, n):
+    return run('pdftotext', '-f', str(n), '-l', str(n), '-raw', pdf, '-')
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('pdf')
+    ap.add_argument('--office', required=True, help='รหัสย่อสำนักงาน ใช้นำหน้ารหัสสถานที่ เช่น KBI')
+    ap.add_argument('--province', required=True, help='ชื่อจังหวัด เช่น กระบี่')
+    ap.add_argument('--site-code', default='', help='รหัสอาคารในผังอาคาร 3 มิติ (สร้างไว้ก่อนนำเข้า) เว้นว่าง = ไม่เชื่อม')
+    ap.add_argument('--width-m', type=float, default=40.0, help='ความกว้างจริงของผังที่ตัดแล้ว (เมตร) ใช้แปลงตำแหน่งจุด')
+    ap.add_argument('--dpi', type=int, default=150)
+    ap.add_argument('--out', default='.')
+    a = ap.parse_args()
+    os.makedirs(a.out, exist_ok=True)
+    office = a.office.upper()
+
+    pages = page_words(a.pdf)
+    texts = {n: page_text(a.pdf, n) for n, *_ in pages}
+    all_text = '\n'.join(texts.values())
+
+    # หน่วยงานและรหัส (จับคู่ตามลำดับที่เขียนไว้ท้ายผัง)
+    m_names = re.search(r'(?<!รหัส)หน่วยงาน\s*:\s*(.+?)\s{2,}|(?<!รหัส)หน่วยงาน\s*:\s*([^\n]+?)(?:\s+[A-Z]{2,4}\s*=|$)', all_text, re.M)
+    names_line = (m_names.group(1) or m_names.group(2)) if m_names else ''
+    names = [x.strip() for x in names_line.split('/') if x.strip()]
+    m_codes = re.search(r'รหัสหน่วยงาน\s*:\s*([\d\s/]+)', all_text)
+    codes = re.findall(r'\d{6,10}', m_codes.group(1)) if m_codes else []
+    building = (re.search(r'สถานที่\s*:\s*([^/\n]+?)\s*/\s*ชั้น', all_text) or [None, f'อาคาร {office}'])[1].strip()
+    office_name = names[0] if names else building
+    orgs = list(zip(codes, names)) if codes and len(codes) == len(names) else ([(f'{office}-ORG', office_name)])
+
+    floors = {}          # floor → {'page', 'crop', 'zones', 'points'}
+    entries = []
+    for n, w, h, words in pages:
+        fm = re.search(r'สถานที่\s*:[^\n]*?ชั้น\s*(\d+)', texts[n])
+        floor = int(fm.group(1)) if fm else None
+        found = [(m.groups(), n) for m in ENTRY.finditer(texts[n])]
+        zones = [(t, x0, y0, x1, y1) for t, x0, y0, x1, y1 in words if ZONE.match(t)]
+        if found:
+            entries.extend(found)
+        elif zones and floor is not None:
+            # กรอบชื่อเรื่องเริ่มที่คำว่า "สถานที่" ตัดส่วนนั้นออก
+            title_y = min([y0 for t, x0, y0, x1, y1 in words if t.startswith('สถานที่')] or [h * 0.78])
+            crop = (12.0, 12.0, w - 12.0, title_y - 8.0)
+            big = [(int(t), (x0 + x1) / 2, (y0 + y1) / 2) for t, x0, y0, x1, y1 in words
+                   if re.fullmatch(r'\d{1,3}', t) and (y1 - y0) >= 15 and crop[1] <= y0 <= crop[3]]
+            floors[floor] = {'page': n, 'crop': crop, 'zones': zones, 'points': big}
+
+    if not entries:
+        sys.exit('ไม่พบรายการครุภัณฑ์ในรูปแบบ <ประเภท>.<เลข>/<IP>/<โซน>-<จุด>')
+
+    # ภาพผังรายชั้น
+    scale = a.dpi / 72.0
+    floor_dims = {}
+    for f, info in sorted(floors.items()):
+        x0, y0, x1, y1 = info['crop']
+        base = os.path.join(a.out, f'{office}-F{f}')
+        run('pdftoppm', '-f', str(info['page']), '-l', str(info['page']), '-r', str(a.dpi), '-png', '-singlefile',
+            '-x', str(int(x0 * scale)), '-y', str(int(y0 * scale)), '-W', str(int((x1 - x0) * scale)), '-H', str(int((y1 - y0) * scale)),
+            a.pdf, base)
+        floor_dims[f] = (a.width_m, round(a.width_m * (y1 - y0) / (x1 - x0), 1))
+        transparent_plan(base + '.png')
+
+    def pos(floor, num):
+        info = floors.get(floor)
+        if not info:
+            return None
+        hits = [p for p in info['points'] if p[0] == num]
+        if len(hits) != 1:
+            return None
+        x0, y0, x1, y1 = info['crop']
+        wm, dm = floor_dims[floor]
+        _, cx, cy = hits[0]
+        return round((cx - x0) / (x1 - x0) * wm, 2), round((cy - y0) / (y1 - y0) * dm, 2)
+
+    # สถานที่: สำนักงาน › อาคาร › ชั้น › โซน
+    site_code = f'{office}'
+    bld_code = f'{office}-B1'
+    locations = [(site_code, office_name, 'SITE', '', a.province, '', ''), (bld_code, building, 'BUILDING', site_code, '', a.site_code, '')]
+    used_zones = sorted({g[3] for g, _ in entries} | {z[0] for info in floors.values() for z in info['zones']},
+                        key=lambda z: (int(ZONE.match(z).group(1)), z))
+    for f in sorted({int(ZONE.match(z).group(1)) for z in used_zones} | set(floors)):
+        locations.append((f'{office}-F{f}', f'{building} ชั้น {f}', 'FLOOR', bld_code, '', '', ''))
+    for z in used_zones:
+        locations.append((f'{office}-{z}', f'โซน {z}', 'ROOM', f'{office}-F{int(ZONE.match(z).group(1))}', '', '', ''))
+
+    # ครุภัณฑ์
+    by_point = defaultdict(list)
+    for (typ, num, ip, zone, pt), _ in entries:
+        by_point[(zone, int(pt))].append(f'{typ}.{num}')
+    rows, warnings, seen = [], [], set()
+    for (typ, num, ip, zone, pt), page in entries:
+        tag = f'{typ}.{num}'
+        if tag in seen:
+            warnings.append(f'รหัสซ้ำ {tag} (หน้า {page}) ข้าม')
+            continue
+        seen.add(tag)
+        floor = int(ZONE.match(zone).group(1))
+        p = pos(floor, int(pt))
+        if p is None:
+            warnings.append(f'{tag}: ไม่พบเลขจุด {pt} บนผังชั้น {floor} — ไม่ใส่ตำแหน่ง')
+        host = next((t for t in by_point[(zone, int(pt))] if t.startswith('C.') or t.startswith('NB.') or t.startswith('AIO.')), None)
+        desc = f'ติดตั้งร่วมกับ {host}' if typ in ATTACHED and host and host != tag else ''
+        rows.append({
+            'asset_tag': tag, 'equipment_name': f'{TYPE_NAMES.get(typ, typ)} จุด {zone}-{pt}', 'type_code': typ, 'criticality': 'MEDIUM',
+            'lifecycle_status': 'DEPLOYED', 'location_code': f'{office}-{zone}', 'owner_org_unit_code': orgs[0][0],
+            'ip': ip if IPV4.match(ip) and ip != '0.0.0.0' else '', 'description': desc, 'point_code': f'{zone}-{pt}',
+            'pos_floor': floor if p else '', 'pos_x_m': p[0] if p else '', 'pos_y_m': p[1] if p else '',
+        })
+    unknown = sorted({r['type_code'] for r in rows} - set(TYPE_NAMES))
+    if unknown:
+        warnings.append(f'ประเภทที่ไม่รู้จัก: {", ".join(unknown)} — เพิ่มในข้อมูลอ้างอิงก่อนนำเข้า')
+
+    wb = Workbook()
+    head_font, head_fill = Font(bold=True, color='FFFFFF'), PatternFill('solid', fgColor='1F0685')
+
+    def sheet(name, cols, data, first=False):
+        ws = wb.active if first else wb.create_sheet(name)
+        ws.title = name
+        ws.append(cols)
+        for c in ws[1]:
+            c.font, c.fill = head_font, head_fill
+        for r in data:
+            ws.append([r.get(k, '') if isinstance(r, dict) else r[i] for i, k in enumerate(cols)])
+        for i, k in enumerate(cols, 1):
+            ws.column_dimensions[ws.cell(1, i).column_letter].width = max(12, len(k) + 4)
+        ws.freeze_panes = 'A2'
+
+    sheet('OrgUnits', ['org_unit_code', 'org_unit_name', 'parent_code'],
+          [(c, nme, '' if i == 0 else orgs[0][0]) for i, (c, nme) in enumerate(orgs)], first=True)
+    sheet('Locations', ['location_code', 'location_name', 'location_type', 'parent_code', 'province', 'site_code', 'address'], locations)
+    sheet('Equipment', ['asset_tag', 'equipment_name', 'type_code', 'serial_number', 'manufacturer', 'model', 'criticality', 'lifecycle_status',
+                        'operational_status', 'location_code', 'owner_org_unit_code', 'purchase_date', 'warranty_end_date', 'purchase_cost',
+                        'currency_code', 'ip', 'mac', 'hostname', 'description', 'point_code', 'pos_floor', 'pos_x_m', 'pos_y_m'], rows)
+    out = os.path.join(a.out, f'{office}-register.xlsx')
+    wb.save(out)
+
+    print(f'สำนักงาน: {office_name} · อาคาร: {building}')
+    print(f'หน่วยงาน {len(orgs)} · สถานที่ {len(locations)} · ครุภัณฑ์ {len(rows)} รายการ · จุดติดตั้ง {len(by_point)} จุด')
+    print('ประเภท:', ', '.join(f'{k} {v}' for k, v in Counter(r['type_code'] for r in rows).most_common()))
+    for f, (wm, dm) in sorted(floor_dims.items()):
+        print(f'ชั้น {f}: ผัง {office}-F{f}.png ขนาดที่ใช้คำนวณ {wm} × {dm} m · เลขจุดบนผัง {len(floors[f]["points"])}')
+    print(f'ไฟล์นำเข้า: {out}')
+    for w in warnings:
+        print('คำเตือน:', w)
+
+
+if __name__ == '__main__':
+    main()

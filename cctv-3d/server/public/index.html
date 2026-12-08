@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Enterprise Asset Platform</title>
+  <title>ระบบทะเบียนครุภัณฑ์ · กรมธนารักษ์</title>
   <link rel="stylesheet" href="style.css">
   <script src="js/theme.js"></script>
 </head>
@@ -11,19 +11,19 @@
   <!-- หน้าล็อกอิน -->
   <section id="loginView" class="login" hidden>
     <form id="loginForm" class="login-card">
-      <div class="brand"><span class="logo">◈</span><div><div class="title">Enterprise Asset Platform</div><div class="subtitle">ระบบบริหารทะเบียนอุปกรณ์และผัง CCTV 3 มิติ</div></div></div>
+      <div class="brand"><span class="logo">◈</span><div><div class="title">กรมธนารักษ์</div><div class="subtitle">ระบบทะเบียนครุภัณฑ์คอมพิวเตอร์และผังอาคาร 3 มิติ</div></div></div>
       <label>ชื่อผู้ใช้ <input id="loginUser" autocomplete="username" required></label>
       <label>รหัสผ่าน <input id="loginPass" type="password" autocomplete="current-password" required></label>
       <div class="alert bad" id="loginErr" hidden></div>
       <button class="primary" type="submit">เข้าสู่ระบบ</button>
-      <p class="note">ภาพกล้องและข้อมูลอุปกรณ์อยู่ในเครือข่ายของหน่วยงานเท่านั้น</p>
+      <p class="note">สำหรับเจ้าหน้าที่กรมธนารักษ์ · ข้อมูลครุภัณฑ์และภาพกล้องอยู่ในเครือข่ายของหน่วยงานเท่านั้น</p>
     </form>
   </section>
 
   <!-- แพลตฟอร์มทะเบียนสินทรัพย์ -->
   <section id="assetView" class="shell" hidden>
     <header class="topbar">
-      <div class="brand"><span class="logo">◈</span><div><div class="title">Enterprise Asset Platform</div><div class="subtitle">ทะเบียนอุปกรณ์และโครงสร้างพื้นฐาน</div></div></div>
+      <div class="brand"><span class="logo">◈</span><div><div class="title">กรมธนารักษ์</div><div class="subtitle">ระบบทะเบียนครุภัณฑ์และโครงสร้างพื้นฐาน</div></div></div>
       <div class="actions">
         <span class="who" id="whoAsset"></span>
         <button id="btnUsers2" data-role="superadmin">ผู้ใช้</button>
@@ -40,9 +40,9 @@
   <!-- เลือกจังหวัด / ไซต์ -->
   <section id="pickView" class="pick" hidden>
     <header class="topbar">
-      <div class="brand"><span class="logo">◈</span><div><div class="title">CCTV 3D Floor Monitor</div><div class="subtitle">เลือกจังหวัดและไซต์</div></div></div>
+      <div class="brand"><span class="logo">◈</span><div><div class="title">กรมธนารักษ์</div><div class="subtitle">ผังอาคาร 3 มิติ · เลือกจังหวัดและอาคาร</div></div></div>
       <div class="actions">
-        <button id="btnPlatform" title="กลับไปทะเบียนสินทรัพย์">← ทะเบียนสินทรัพย์</button>
+        <button id="btnPlatform" title="กลับไปทะเบียนครุภัณฑ์">← ทะเบียนครุภัณฑ์</button>
         <span class="who" id="whoPick"></span>
         <button id="btnUsers" data-role="superadmin">ผู้ใช้</button>
         <button id="btnLogout2">ออกจากระบบ</button>
@@ -77,6 +77,7 @@
         <div class="stat on"><span class="k">ON</span><span class="v" id="stOn">0</span></div>
         <div class="stat off"><span class="k">OFF</span><span class="v" id="stOff">0</span></div>
         <div class="stat"><span class="k">Racks</span><span class="v" id="stRacks">0</span></div>
+        <div class="stat" id="stAssetsBox" hidden><span class="k">ครุภัณฑ์</span><span class="v" id="stAssets">0</span></div>
       </div>
       <div class="actions">
         <span class="mode" id="modeBadge">โหมดจำลอง</span>
@@ -116,6 +117,7 @@
           <span><i class="cone"></i>มุมมอง</span>
           <span><i class="box"></i>Rack</span>
           <span><i class="line"></i>สาย LAN</span>
+          <span><i class="box" style="background:#8b5cf6"></i>จุดครุภัณฑ์</span>
         </div>
         <div class="tooltip" id="tooltip" hidden></div>
         <div class="lastping" id="lastPing">ยังไม่ได้ RE-PING</div>
