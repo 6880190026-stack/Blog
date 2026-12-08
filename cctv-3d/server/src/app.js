@@ -474,7 +474,8 @@ export function createApp() {
   // ---------------------------------------------------------------- หน้าเว็บ
   app.use('/api', (_req, res) => res.status(404).json({ error: 'ไม่พบ API' }));
   app.use(express.static(PUBLIC, { index: 'index.html', maxAge: '1h', setHeaders: (res, p) => {
-    if (p.endsWith('.html')) res.set('Cache-Control', 'no-cache');
+    // หน้าเว็บ สไตล์ และสคริปต์: ตรวจกับเซิร์ฟเวอร์ทุกครั้ง (ETag) เพื่อให้ได้เวอร์ชันใหม่ทันทีหลัง deploy
+    if (/\.(html|css|m?js)$/.test(p)) res.set('Cache-Control', 'no-cache');
   } }));
 
   // eslint-disable-next-line no-unused-vars
