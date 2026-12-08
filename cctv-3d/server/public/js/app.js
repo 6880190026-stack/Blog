@@ -1357,6 +1357,29 @@ async function deleteSite(m, confirmCode) {
   } catch (e) { alert(`ลบไม่สำเร็จ: ${e.message}`); }
 }
 
+/** กล่องยืนยันลบไซต์ถาวร: ต้องพิมพ์รหัสไซต์ให้ตรงปุ่มลบจึงกดได้ */
+function openDeleteSite(x, done) {
+  showDialog(`<h2>ลบไซต์ ${esc(x.code)} ถาวร</h2>
+    <div class="dangerzone"><b>${esc(x.name || '')}${x.province_name ? ` · ${esc(x.province_name)}` : ''}</b>
+      <p class="note">ลบทะเบียนกล้องทุกเวอร์ชัน ผังทุกชั้น ประวัติดับ บันทึกซ่อม และไฟล์ของไซต์ในถังเก็บข้อมูล ย้อนกลับไม่ได้
+        · ครุภัณฑ์ในทะเบียนครุภัณฑ์ไม่ถูกลบ · บันทึกใน Audit Log</p>
+      <label>พิมพ์รหัสไซต์ <b>${esc(x.code)}</b> เพื่อยืนยัน <input type="text" id="delCode" autocomplete="off" spellcheck="false"></label></div>`,
+  [['delete', 'ลบไซต์ถาวร']]);
+  const btn = $('dialogMenu').querySelector('[value=delete]');
+  btn.className = 'danger';
+  btn.disabled = true;
+  $('delCode').addEventListener('input', (e) => { btn.disabled = e.target.value.trim() !== x.code; });
+  $('delCode').focus();
+  onDialogClose(async (v) => {
+    if (v !== 'delete') return;
+    try {
+      const r = await api(`/sites/${x.id}`, { method: 'DELETE', body: { confirm: x.code } });
+      alert(`ลบไซต์ ${r.code} แล้ว · ลบไฟล์ ${r.files_deleted} ไฟล์${r.files_failed ? ` (ลบไม่สำเร็จ ${r.files_failed})` : ''}`);
+      done?.();
+    } catch (e) { alert(`ลบไม่สำเร็จ: ${e.message}`); }
+  });
+}
+
 // ไซต์ในคลัง: กู้คืน หรือลบถาวร
 async function openArchived() {
   let list = [];
@@ -1370,10 +1393,7 @@ async function openArchived() {
   }));
   $('dialogBody').querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
     const x = list.find((y) => String(y.id) === b.dataset.del);
-    const code = prompt(`ลบไซต์ ${x.code} ถาวร ย้อนกลับไม่ได้ — พิมพ์รหัสไซต์ ${x.code} เพื่อยืนยัน`);
-    if (code === null) return;
-    await deleteSite({ ...x }, code.trim());
-    openArchived();
+    openDeleteSite(x, openArchived);
   }));
 }
 
@@ -1533,14 +1553,24 @@ async function showPicker(provinceId) {
   const sites = await api(`/sites${provinceId ? `?province=${provinceId}` : ''}`);
   const prov = state.provinces.find((p) => p.id === provinceId);
   $('sitesTitle').textContent = prov ? `${prov.name} · ${sites.length} ไซต์` : `ไซต์ทั้งหมด · ${sites.length} ไซต์`;
+  const canDel = isSuperAdmin();
   $('siteCards').innerHTML = sites.length ? sites.map((s) => `
-    <button class="card" data-site="${s.id}">
-      <span class="code">${esc(s.code)}</span><span class="nm">${esc(s.name)}</span>
-      <span class="meta">${esc(s.province_name)} · กล้อง ${s.camera_count} ตัว</span>
-      <span class="meta">${s.gateway_configured ? '● Gateway' : '○ โหมดจำลอง'}</span>
-    </button>`).join('')
+    <div class="cardwrap">
+      <button class="card" data-site="${s.id}">
+        <span class="code">${esc(s.code)}</span><span class="nm">${esc(s.name)}</span>
+        <span class="meta">${esc(s.province_name)} · กล้อง ${s.camera_count} ตัว</span>
+        <span class="meta">${s.gateway_configured ? '● Gateway' : '○ โหมดจำลอง'}</span>
+      </button>
+      ${canDel ? `<button type="button" class="card-del danger" data-del="${s.id}" title="ลบไซต์ ${esc(s.code)} ถาวร" aria-label="ลบไซต์ ${esc(s.code)} ถาวร">🗑 ลบ</button>` : ''}
+    </div>`).join('')
     : `<div class="empty">ยังไม่มีไซต์${prov ? `ใน${esc(prov.name)}` : ''}${can('admin') ? ' — กด "+ เพิ่มไซต์" เพื่อเริ่ม' : ''}</div>`;
   $('siteCards').querySelectorAll('[data-site]').forEach((b) => { b.onclick = () => { location.hash = `#/site/${b.dataset.site}`; }; });
+  $('siteCards').querySelectorAll('[data-del]').forEach((b) => {
+    b.onclick = () => {
+      const x = sites.find((y) => String(y.id) === b.dataset.del);
+      openDeleteSite(x, () => showPicker(provinceId));
+    };
+  });
 }
 function renderProvinces() {
   const q = $('provSearch').value.trim();
