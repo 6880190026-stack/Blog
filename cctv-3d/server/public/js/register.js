@@ -7,7 +7,7 @@ export const SHEETS = {
   Switches: ['switch_stk', 'ip', 'rack_id', 'ports', 'sfp_ports', 'surge_stk', 'psu_sn'],
   NVRs: ['nvr_code', 'ip', 'rack_id', 'channels'],
   Cameras: ['camera_name', 'type', 'stk_code', 'ip', 'floor', 'point_no', 'x_m', 'y_m', 'direction_deg', 'fov_deg',
-    'range_m', 'stream_url', 'switch_stk', 'switch_port', 'rack_id', 'nvr_code', 'nvr_channel', 'in_out'],
+    'range_m', 'stream_url', 'switch_stk', 'switch_port', 'rack_id', 'nvr_code', 'nvr_channel', 'in_out', 'cable_path'],
 };
 export const KEYS = { Floors: 'floors', Racks: 'racks', Switches: 'switches', NVRs: 'nvrs', Cameras: 'cameras' };
 
@@ -15,6 +15,12 @@ const NUMERIC = new Set(['floor', 'width_m', 'depth_m', 'elevation_m', 'x_m', 'y
   'point_no', 'direction_deg', 'fov_deg', 'range_m', 'switch_port', 'nvr_channel']);
 const MAX_ROWS = 5000;
 const MAX_TEXT = 300;
+/** เส้นทางสาย LAN ที่ลากเอง: จุด x,y (เมตรบนผัง) คั่นด้วย ; ไม่เกิน 50 จุด */
+const CABLE_PATH = /^-?\d+(\.\d+)?,-?\d+(\.\d+)?(;-?\d+(\.\d+)?,-?\d+(\.\d+)?){0,49}$/;
+export function parseCablePath(v) {
+  if (!v || !CABLE_PATH.test(String(v))) return [];
+  return String(v).split(';').map((p) => p.split(',').map(Number)).map(([x, y]) => ({ x, y }));
+}
 const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 
 /** แปลงแถวดิบ (จาก Excel หรือ JSON) ให้มีเฉพาะคอลัมน์ที่รู้จัก ค่าตัวเลขเป็น number ค่าว่างเป็น '' */
@@ -28,7 +34,7 @@ export function normalizeRow(row, cols) {
       if (v === '') o[k] = '';
       else { const n = Number(v); o[k] = Number.isFinite(n) ? n : NaN; }
     } else {
-      o[k] = String(v).slice(0, MAX_TEXT);
+      o[k] = String(v).slice(0, k === 'cable_path' ? 1000 : MAX_TEXT);
     }
   }
   return o;
@@ -118,6 +124,7 @@ export function validateRegister(reg) {
     const id = c.camera_name;
     if (!floors.has(c.floor)) errors.push(`${id}: ชั้น ${c.floor} ไม่มีในชีต Floors`);
     if (c.type && !['FIX', 'PTZ'].includes(c.type)) warnings.push(`${id}: type ควรเป็น FIX หรือ PTZ`);
+    if (c.cable_path && !CABLE_PATH.test(String(c.cable_path))) errors.push(`${id}: cable_path ต้องเป็นจุด x,y คั่นด้วย ; เช่น 12.5,3;12.5,8 (ไม่เกิน 50 จุด)`);
     if (c.stream_url && !/^https?:\/\//i.test(c.stream_url)) warnings.push(`${id}: stream_url ควรขึ้นต้นด้วย http:// หรือ https://`);
     if (c.rack_id && !racks.has(c.rack_id)) errors.push(`${id}: rack_id ${c.rack_id} ไม่มีในชีต Racks`);
     if (c.switch_stk && !sws[c.switch_stk]) errors.push(`${id}: switch_stk ${c.switch_stk} ไม่มีในชีต Switches`);

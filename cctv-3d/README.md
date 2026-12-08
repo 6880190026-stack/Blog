@@ -25,7 +25,17 @@ API อยู่ที่ `/api/v1` (REST/JSON, UUID, ISO 8601, รูปแบ�
 ตาม Endpoint Catalogue ข้อ 17 และเพิ่ม `operational-status`, `transfer`, `assignments`, `audit`, `dashboard`, `equipment/import|export`
 ชุดทดสอบ `server/test/assets.test.js` ครอบคลุม UAT-01 ถึง UAT-08
 
-ยังไม่ทำ (ระยะถัดไปตาม Roadmap ข้อ 27): Inventory, Maintenance, Work Order, Notification, Reports, SSO/OIDC, Custom Attributes, Topology
+### เพิ่มจากคลิปสาธิตระบบแหลมฉบัง
+
+| ส่วน | สิ่งที่ทำได้ |
+| --- | --- |
+| มุมมอง 3D | EXPLODE กางชั้น, ISO 3D / TOP 2D, สาย LAN แสดงทั้งหมด / เฉพาะที่เลือก / ซ่อน, ลากเส้นทางสายเองแบบหลายจุด (โหมดแก้ไข → Shift + คลิกบนผัง เก็บในคอลัมน์ `cable_path`), สลับโซน/อาคารในจังหวัดเดียวกัน |
+| ประวัติดับ / SLA | RE-PING เปิดเหตุเมื่ออุปกรณ์ OFF ปิดเมื่อกลับมา ON เก็บเวลาเริ่ม-จบ นาทีที่ดับ สาเหตุและการแก้ไข (`incidents`) · บันทึกการซ่อมรายกล้อง |
+| ศูนย์แจ้งเตือน | 🔔 จุดเชื่อมรวม (กล้องใต้ Switch เดียวดับพร้อมกัน ≥ 2 ตัว), Switch/NVR ดับ, กล้องดับเกิน 4 ชม. แสดงในหน้าผังและแดชบอร์ด |
+| รายงาน | Excel และ PDF (ฟอนต์ Sarabun ภาษาไทย): อุปกรณ์ดับประจำวัน, ประวัติข้อขัดข้อง SLA + Availability, ทะเบียนทรัพย์สินกล้อง/พอร์ต, วิเคราะห์จุดเสี่ยงสวิตช์ |
+| เบิก-ยืม-คืน | คลังอุปกรณ์ตามหมวด รับเข้า/ปรับยอดพร้อมประวัติ, ตะกร้าเลือกของ, เอกสารเลขที่ `<ไซต์>-REQ/BRW/RTN-<ปีพ.ศ.เดือน>-<ลำดับ>`, ร่าง → รออนุมัติ → อนุมัติ → จ่าย (ตัดสต็อก) → รับคืน, ออกแบบฟอร์ม Word (TH Sarabun New) |
+
+ยังไม่ทำ (ระยะถัดไปตาม Roadmap ข้อ 27): Maintenance plan, Work Order, Notification (อีเมล/LINE), SSO/OIDC, Custom Attributes, Topology
 และข้อที่ต้องรอคำตอบจาก Open Questions ข้อ 26 เช่น ขอบเขต Asset Tag และ workflow อนุมัติ — ค่าเริ่มต้นที่ใช้อยู่เขียนไว้ใน `server/src/assets.js`
 
 ## ใช้งานจริง (หลายจังหวัด หลายไซต์)

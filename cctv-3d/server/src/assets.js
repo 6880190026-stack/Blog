@@ -8,6 +8,7 @@ import ExcelJS from 'exceljs';
 import { q, tx } from './db.js';
 import { config } from './config.js';
 import { hasPerm, requirePerm } from './auth.js';
+import { createInventoryRouter } from './inventory.js';
 
 // ------------------------------------------------------------------ ค่าคงที่ของโดเมน
 export const LIFECYCLE = ['PLANNED', 'ORDERED', 'RECEIVED', 'IN_STOCK', 'DEPLOYED', 'IN_MAINTENANCE', 'TRANSFERRED', 'RETIRED', 'DISPOSED'];
@@ -1190,6 +1191,9 @@ export function createAssetRouter() {
     ok(req, res, rows.map((u) => ({ userId: u.id, username: u.username, displayName: u.display_name || u.username })));
   });
 
+  // คลังอุปกรณ์ และเอกสาร เบิก / ยืม / คืน
+  r.use('/inventory', createInventoryRouter({ ok, ApiError, bad, notFound, conflict, str, oneOf, dateField, uuidField, uuidParam, throwIf, audit, inScope, s }));
+
   r.use((req, res) => res.status(404).json({ error: { code: 'NOT_FOUND', message: 'ไม่พบ API' }, meta: { requestId: req.requestId } }));
 
   // eslint-disable-next-line no-unused-vars
@@ -1201,7 +1205,7 @@ export function createAssetRouter() {
     }
     if (err.type === 'entity.parse.failed') return res.status(400).json({ error: { code: 'MALFORMED_REQUEST', message: 'JSON ไม่ถูกต้อง' }, meta });
     if (err.code === '23505') {
-      const map = { equipment_asset_tag_uq: 'ASSET_TAG_DUPLICATE', identifier_value_uq: 'IDENTIFIER_DUPLICATE' };
+      const map = { equipment_asset_tag_uq: 'ASSET_TAG_DUPLICATE', identifier_value_uq: 'IDENTIFIER_DUPLICATE', inventory_items_code_uq: 'ITEM_CODE_DUPLICATE' };
       return res.status(409).json({ error: { code: map[err.constraint] || 'DUPLICATE', message: 'ข้อมูลซ้ำกับรายการที่มีอยู่', details: [{ constraint: err.constraint }] }, meta });
     }
     if (err.code === '23503') return res.status(422).json({ error: { code: 'REFERENCE_NOT_FOUND', message: 'ข้อมูลอ้างอิงไม่ถูกต้อง หรือยังมีรายการอื่นอ้างถึง' }, meta });

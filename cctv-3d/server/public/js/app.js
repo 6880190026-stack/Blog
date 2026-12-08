@@ -3,6 +3,7 @@
 import * as THREE from '../vendor/three/three.module.min.js';
 import { OrbitControls } from '../vendor/three/addons/OrbitControls.js';
 import { mountAssets, route as assetRoute, isAssetRoute } from './assets-ui.js';
+import { parseCablePath } from './register.js';
 
 // ------------------------------------------------------------------ ค่าคงที่
 const FLOOR_GAP = 11;               // ระยะห่างระหว่างชั้นในฉาก (หน่วยฉาก = เมตรตามแนวราบ)
@@ -30,6 +31,10 @@ const state = {
   dirty: false,
   saveSource: 'edit',
   lastPing: null,
+  explode: false,                          // EXPLODE: กางชั้นห่างกันเพื่อดูทีละชั้นในมุม 3 มิติ
+  view: 'iso',                             // 'iso' | 'top' (TOP 2D มองลงตรง ๆ หมุนไม่ได้)
+  cableMode: 'all',                        // 'all' | 'selected' | 'none'
+  routing: null,                           // กล้องที่กำลังลากเส้นทางสาย (Shift+คลิกบนผัง)
 };
 
 const $ = (id) => document.getElementById(id);
@@ -123,7 +128,7 @@ new ResizeObserver(resize).observe(stage);
 function floorOf(n) { return state.site.floors.find((f) => f.floor === n); }
 function floorY(n) {
   const idx = state.site.floors.map((f) => f.floor).sort((a, b) => a - b).indexOf(n);
-  return Math.max(idx, 0) * FLOOR_GAP;
+  return Math.max(idx, 0) * FLOOR_GAP * (state.explode ? 2.6 : 1);
 }
 // x_m, y_m (เมตรจากมุมซ้ายบนของผัง) → ตำแหน่งในฉาก
 function toScene(floor, x, y, lift = 0) {
@@ -265,17 +270,34 @@ function rebuildCables() {
   const mat = new THREE.LineBasicMaterial({ color: COLORS.cable, transparent: true, opacity: 0.85 });
   const site = state.site;
   const rackById = Object.fromEntries(site.racks.map((r) => [r.rack_id, r]));
+  const routed = new THREE.LineBasicMaterial({ color: 0xff9f1a, transparent: true, opacity: 0.95 });
   for (const c of site.cameras) {
     const r = rackById[c.rack_id];
-    if (!r || r.floor !== c.floor || !floorGroups[c.floor]) continue;
-    // เดินสายแบบตั้งฉาก: จากกล้องแนวตั้งของผังไปที่ระดับตู้ แล้วแนวนอนเข้าตู้
+    const way = parseCablePath(c.cable_path);
+    const drawing = state.routing === c.camera_name;
+    if (!floorGroups[c.floor] || ((!r || r.floor !== c.floor) && !drawing)) continue;
     const a = toScene(c.floor, c.x_m, c.y_m, 0.08);
-    const b = toScene(r.floor, c.x_m, r.y_m, 0.08);
-    const d = toScene(r.floor, r.x_m, r.y_m, 0.08);
-    const geo = new THREE.BufferGeometry().setFromPoints([a, b, d]);
-    const line = new THREE.Line(geo, mat);
-    line.userData.floor = c.floor;
+    let pts;
+    if (way.length || drawing) {
+      // เส้นทางที่ลากเองตามแนวท่อ/รางสายจริง: กล้อง → จุดที่ลาก → ตู้
+      pts = [a, ...way.map((w) => toScene(c.floor, w.x, w.y, 0.08))];
+      if (r && r.floor === c.floor) pts.push(toScene(r.floor, r.x_m, r.y_m, 0.08));
+    } else {
+      // ยังไม่ได้ลาก: เดินสายแบบตั้งฉากจากกล้องไปที่ระดับตู้ แล้วแนวนอนเข้าตู้
+      pts = [a, toScene(r.floor, c.x_m, r.y_m, 0.08), toScene(r.floor, r.x_m, r.y_m, 0.08)];
+    }
+    if (pts.length < 2) continue;
+    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), way.length || drawing ? routed : mat);
+    line.userData = { floor: c.floor, cam: c.camera_name, rack: c.rack_id };
     cableGroup.add(line);
+    if (drawing) {
+      for (const w of way) {
+        const m = new THREE.Mesh(new THREE.SphereGeometry(0.25, 10, 8), new THREE.MeshBasicMaterial({ color: 0xff9f1a }));
+        m.position.copy(toScene(c.floor, w.x, w.y, 0.1));
+        m.userData = { floor: c.floor, cam: c.camera_name, marker: true };
+        cableGroup.add(m);
+      }
+    }
   }
   // Uplink ระหว่างตู้ (เส้นประ)
   const dash = new THREE.LineDashedMaterial({ color: COLORS.rack, dashSize: 0.8, gapSize: 0.6 });
@@ -288,7 +310,7 @@ function rebuildCables() {
     const geo = new THREE.BufferGeometry().setFromPoints(pts);
     const line = new THREE.Line(geo, dash);
     line.computeLineDistances();
-    line.userData.uplink = [r.floor, up.floor];
+    line.userData = { uplink: [r.floor, up.floor], rack: r.rack_id, uprack: up.rack_id };
     cableGroup.add(line);
   }
   world.add(cableGroup);
@@ -299,9 +321,18 @@ function applyFloorFilter() {
   const f = state.floorFilter;
   for (const [n, g] of Object.entries(floorGroups)) g.visible = f === 'all' || Number(n) === f;
   if (cableGroup) {
+    const sel = state.selected;
+    const mode = state.cableMode;
     for (const l of cableGroup.children) {
-      if (l.userData.uplink) l.visible = f === 'all';
-      else l.visible = f === 'all' || l.userData.floor === f;
+      const u = l.userData;
+      let show = u.uplink ? f === 'all' : f === 'all' || u.floor === f;
+      if (show && u.cam !== state.routing) {
+        if (mode === 'none') show = false;
+        else if (mode === 'selected') {
+          show = !!sel && ((sel.kind === 'camera' && u.cam === sel.id) || (sel.kind === 'rack' && (u.rack === sel.id || u.uprack === sel.id)));
+        }
+      }
+      l.visible = show;
     }
   }
 }
@@ -345,7 +376,9 @@ async function rePing() {
     const off = site.cameras.filter((c) => state.status.cam[c.camera_name] === 'off');
     if (off.length === 0) log(`RE-PING: ทุกกล้อง ONLINE (${site.cameras.length} ตัว) — บันทึกผลตรวจประจำรอบแล้ว`, 'ok');
     else log(`RE-PING: OFF ${off.length} ตัว → ${off.map((c) => c.camera_name).join(', ')} — เข้าระยะ C`, 'bad');
+    if (r.incidents?.opened || r.incidents?.resolved) log(`ประวัติดับ: เปิดเหตุใหม่ ${r.incidents.opened} · ปิดเหตุ ${r.incidents.resolved}`, 'warn');
     refreshColors();
+    refreshAlerts();
   } catch (e) {
     log(e.message, 'bad');
   } finally {
@@ -371,8 +404,8 @@ function setFloor(v) {
   applyFloorFilter();
   renderFloorTabs();
   renderList();
-  if (v === 'all') flyTo(new THREE.Vector3(0, floorY(state.site.floors.at(-1).floor) / 2, 0), 95);
-  else flyTo(new THREE.Vector3(0, floorY(v), 0), 55);
+  const [t, d] = viewCenter();
+  flyTo(t, d);
 }
 
 function renderList() {
@@ -419,11 +452,15 @@ function select(kind, id, fly = false) {
     renderFloorTabs();
   }
   if (fly) flyTo(toScene(dev.floor, dev.x_m, dev.y_m), 30);
+  if (state.routing && state.routing !== id) stopRouting();
+  applyFloorFilter();
   renderList();
   renderPanel();
 }
 function closePanel() {
   state.selected = null;
+  stopRouting();
+  applyFloorFilter();
   stopLive();
   $('panel').hidden = true;
   renderList();
@@ -489,6 +526,9 @@ function renderCameraPanel(name) {
         <span></span><button data-ptz="0,-1,0" title="ลง">▼</button><span></span>
       </div>
       <div class="note">PTZ ขยับกรวยมุมมองบนผังด้วย (ไม่แก้ค่าในทะเบียน)</div>` : ''}
+    <h3>ประวัติดับ / ซ่อมบำรุง</h3>
+    <div id="camHistory" class="note">กำลังโหลด…</div>
+    ${can('operator') ? `<div class="mnote"><input type="text" id="noteText" maxlength="2000" placeholder="บันทึกการซ่อม เช่น เปลี่ยนหัว RJ45, เปลี่ยน PoE"><button id="btnNote">บันทึก</button></div>` : ''}
     ${state.edit ? `
       <h3>แก้ไขทะเบียน (ขั้นที่ 6)</h3>
       <div class="edit-box">
@@ -496,9 +536,26 @@ function renderCameraPanel(name) {
         <label>มุมมองกว้าง <input type="range" min="10" max="360" value="${Math.round(c.fov_deg)}" data-edit="fov_deg"><span>${Math.round(c.fov_deg)}°</span></label>
         <label>ระยะมอง <input type="range" min="2" max="30" value="${Math.round(c.range_m)}" data-edit="range_m"><span>${Math.round(c.range_m)} m</span></label>
         <div class="note">ลากจุดกล้องบนผังเพื่อย้ายตำแหน่ง แล้วกด "บันทึก" ด้านบน</div>
+        <div class="route-box">
+          <div class="note">เส้นทางสาย LAN: ${parseCablePath(c.cable_path).length ? `ลากไว้ ${parseCablePath(c.cable_path).length} จุด` : 'เส้นตั้งฉากอัตโนมัติ'}</div>
+          <button id="btnRoute" class="${state.routing === name ? 'primary' : ''}">${state.routing === name ? 'เสร็จสิ้นการลากเส้นทาง' : 'ลากเส้นทางสาย (Shift + คลิกบนผัง)'}</button>
+          <button id="btnRouteUndo" ${parseCablePath(c.cable_path).length ? '' : 'disabled'}>ย้อน 1 จุด</button>
+          <button id="btnRouteClear" class="danger" ${c.cable_path ? '' : 'disabled'}>ล้างเส้นทาง</button>
+        </div>
       </div>` : ''}
   `;
   startLive(c, st);
+  loadCamHistory(name);
+  body.querySelector('#btnNote')?.addEventListener('click', async () => {
+    const t = $('noteText').value.trim();
+    if (!t) return;
+    try {
+      await api(`/sites/${state.siteId}/devices/${encodeURIComponent(name)}/notes`, { method: 'POST', body: { note: t } });
+      log(`บันทึกการซ่อม ${name}: ${t}`, 'ok');
+      $('noteText').value = '';
+      loadCamHistory(name);
+    } catch (e) { log(e.message, 'bad'); }
+  });
   body.querySelector('#lnkRack')?.addEventListener('click', (e) => { e.preventDefault(); select('rack', c.rack_id, true); });
   body.querySelector('#btnConfirmPos')?.addEventListener('click', () => {
     state.review.delete(name); markDirty();
@@ -516,11 +573,125 @@ function renderCameraPanel(name) {
     cameraAction(c, b.dataset.act);
   }));
   body.querySelectorAll('[data-ptz]').forEach((b) => b.addEventListener('click', () => ptzAction(c, b.dataset.ptz)));
+  body.querySelector('#btnRoute')?.addEventListener('click', () => {
+    if (state.routing === name) stopRouting();
+    else { state.routing = name; $('hint').textContent = `ลากเส้นทางสายของ ${name}: กด Shift ค้างแล้วคลิกบนผังทีละจุดจากกล้องไปหาตู้ Rack`; rebuildCables(); }
+    renderPanel();
+  });
+  body.querySelector('#btnRouteUndo')?.addEventListener('click', () => {
+    const pts = parseCablePath(c.cable_path);
+    pts.pop();
+    c.cable_path = pts.map((p) => `${p.x},${p.y}`).join(';');
+    markDirty(); rebuildCables(); renderPanel();
+  });
+  body.querySelector('#btnRouteClear')?.addEventListener('click', () => {
+    c.cable_path = '';
+    markDirty(); rebuildCables(); renderPanel();
+  });
   body.querySelectorAll('[data-edit]').forEach((inp) => inp.addEventListener('input', () => {
     c[inp.dataset.edit] = Number(inp.value);
     inp.nextElementSibling.textContent = inp.value + (inp.dataset.edit === 'range_m' ? ' m' : '°');
     markDirty();
     placeCamera(c);
+  }));
+}
+
+async function loadCamHistory(name) {
+  const box = $('camHistory');
+  if (!box) return;
+  try {
+    const [inc, notes] = await Promise.all([
+      api(`/sites/${state.siteId}/incidents?device=${encodeURIComponent(name)}&limit=10`),
+      api(`/sites/${state.siteId}/devices/${encodeURIComponent(name)}/notes`),
+    ]);
+    if (state.selected?.id !== name || !$('camHistory')) return;
+    const items = [
+      ...inc.map((i) => ({ at: i.startedAt, html: `<span class="badge ${i.resolvedAt ? 'unk' : 'off'}">${i.resolvedAt ? `ดับ ${i.minutes} นาที` : 'ยังดับอยู่'}</span> ${fmtDateTime(i.startedAt)}${i.cause ? ` · ${esc(i.cause)}` : ''}${i.action ? ` → ${esc(i.action)}` : ''}` })),
+      ...notes.map((n) => ({ at: n.at, html: `🛠 ${fmtDateTime(n.at)} · ${esc(n.note)} <span class="note">(${esc(n.by)})</span>` })),
+    ].sort((a, b) => new Date(b.at) - new Date(a.at));
+    box.innerHTML = items.length ? `<ul class="hist">${items.slice(0, 15).map((x) => `<li>${x.html}</li>`).join('')}</ul>` : 'ยังไม่มีประวัติ';
+  } catch (e) { box.textContent = e.message; }
+}
+const fmtDateTime = (d) => new Date(d).toLocaleString('th-TH', { hour12: false, dateStyle: 'short', timeStyle: 'short' });
+
+// ------------------------------------------------------------------ ศูนย์แจ้งเตือน
+async function refreshAlerts() {
+  if (!state.siteId) return;
+  try {
+    const list = await api(`/sites/${state.siteId}/alerts`);
+    state.alerts = list;
+    $('alertCount').textContent = list.length;
+    $('btnAlerts').classList.toggle('hot', list.some((a) => a.level !== 'medium'));
+  } catch { /* ไม่เป็นไร */ }
+}
+function openAlerts() {
+  const list = state.alerts || [];
+  const lvl = { critical: 'bad', high: 'bad', medium: 'warn' };
+  showDialog(`<h2>🔔 ศูนย์แจ้งเตือน (Local Alerts) · ${esc(state.meta.code)}</h2>
+    <p class="note">คำนวณจากเหตุที่ยังไม่ปิดหลัง RE-PING ล่าสุด · จุดเชื่อมรวม = กล้องใต้ Switch เดียวดับพร้อมกันตั้งแต่ 2 ตัว (มักเป็นปัญหา Switch / ไฟเลี้ยง / สาย Uplink)</p>
+    ${list.length ? `<div class="scroll">${list.map((a, i) => `<div class="alert ${lvl[a.level]}"><b>${esc(a.title)}</b> <span class="note">ตั้งแต่ ${fmtDateTime(a.since)}</span>
+      <div class="note">${esc(a.detail)}</div><button type="button" data-go="${i}">ดูบนผัง</button></div>`).join('')}</div>` : '<div class="alert ok">ไม่มีการแจ้งเตือน</div>'}`);
+  $('dialogBody').querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', () => {
+    const a = list[Number(b.dataset.go)];
+    $('dialog').close();
+    if (a.type === 'long_outage') return select('camera', a.device, true);
+    const sw = state.site.switches.find((x) => x.switch_stk === a.device);
+    if (sw?.rack_id) select('rack', sw.rack_id, true);
+    else if (state.site.cameras.some((c) => c.camera_name === a.device)) select('camera', a.device, true);
+  }));
+}
+
+// ------------------------------------------------------------------ รายงาน Excel / PDF + ประวัติดับ (SLA)
+async function openReports(err = '') {
+  const d = new Date();
+  const iso = (x) => new Date(x - x.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  const from0 = state.repFrom || iso(new Date(d - 30 * 86400000));
+  const to0 = state.repTo || iso(d);
+  let inc = [];
+  try { inc = await api(`/sites/${state.siteId}/incidents?limit=300`); } catch (e) { err = e.message; }
+  const cards = [['offline', '1. อุปกรณ์ดับประจำวัน', 'รายการที่ยังออฟไลน์ ณ ปัจจุบัน'], ['sla', '2. ประวัติข้อขัดข้อง SLA', 'เวลาเริ่มดับ-ออนไลน์ และ Downtime'],
+    ['assets', '3. ทะเบียนทรัพย์สิน', 'กล้อง IP โซน Switch/Port NVR'], ['risk', '4. วิเคราะห์จุดเสี่ยงสวิตช์', 'จุดเชื่อมรวมที่กล้องดับพร้อมกัน']];
+  showDialog(`<h2>รายงาน (Excel / PDF) และประวัติอุปกรณ์ดับ · ${esc(state.meta.code)}</h2>
+    <div class="row3"><label>ตั้งแต่ <input type="date" id="repFrom" value="${from0}"></label><label>ถึง <input type="date" id="repTo" value="${to0}"></label>
+      <span class="note">ใช้กับรายงานข้อ 2 และ 4</span></div>
+    <div class="repcards">${cards.map(([k, t, dsc]) => `<div class="repcard"><b>${t}</b><div class="note">${dsc}</div>
+      <div class="btns"><a class="btnlink" data-rep="${k}" data-fmt="xlsx" href="#">Excel</a><a class="btnlink" data-rep="${k}" data-fmt="pdf" href="#">PDF</a></div></div>`).join('')}</div>
+    ${err ? `<div class="alert bad">${esc(err)}</div>` : ''}
+    <h3>ประวัติอุปกรณ์ดับล่าสุด (${inc.length})</h3>
+    <div class="scroll"><table class="grid"><tr><th>อุปกรณ์</th><th>เริ่มดับ</th><th>ออนไลน์</th><th>นาที</th><th>สาเหตุ / การแก้ไข</th></tr>
+    ${inc.map((i) => `<tr class="${i.resolvedAt ? '' : 'open'}"><td>${esc(i.deviceId)}<div class="note">${esc(i.ip)}${i.source === 'simulated' ? ' · จำลอง' : ''}</div></td>
+      <td>${fmtDateTime(i.startedAt)}</td><td>${i.resolvedAt ? fmtDateTime(i.resolvedAt) : '<span class="badge off">ยังไม่กลับมา</span>'}</td><td>${i.minutes}</td>
+      <td>${esc(i.cause)}${i.action ? ` → ${esc(i.action)}` : ''}${can('operator') ? ` <a href="#" data-inc="${i.id}">${i.cause || i.action ? 'แก้' : '+ ระบุสาเหตุ'}</a>` : ''}</td></tr>`).join('')}
+    </table>${inc.length ? '' : '<div class="note">ยังไม่มีประวัติ — กด RE-PING เพื่อเริ่มบันทึก</div>'}</div>`);
+  const body = $('dialogBody');
+  const range = () => {
+    state.repFrom = $('repFrom').value; state.repTo = $('repTo').value;
+    const p = new URLSearchParams();
+    if (state.repFrom) p.set('from', `${state.repFrom}T00:00:00+07:00`);
+    if (state.repTo) p.set('to', `${state.repTo}T23:59:59+07:00`);
+    return p;
+  };
+  body.querySelectorAll('[data-rep]').forEach((a) => a.addEventListener('click', (e) => {
+    e.preventDefault();
+    const p = range();
+    p.set('format', a.dataset.fmt);
+    const link = document.createElement('a');
+    link.href = `api/sites/${state.siteId}/reports/${a.dataset.rep}?${p}`;
+    link.download = '';
+    document.body.appendChild(link); link.click(); link.remove();
+    log(`ดาวน์โหลดรายงาน ${a.dataset.rep}.${a.dataset.fmt}`, 'ok');
+  }));
+  body.querySelectorAll('[data-inc]').forEach((a) => a.addEventListener('click', async (e) => {
+    e.preventDefault();
+    const i = inc.find((x) => x.id === a.dataset.inc);
+    const cause = prompt(`สาเหตุที่ ${i.deviceId} ดับ`, i.cause);
+    if (cause === null) return;
+    const action = prompt('การแก้ไข', i.action);
+    if (action === null) return;
+    try {
+      await api(`/sites/${state.siteId}/incidents/${i.id}`, { method: 'PATCH', body: { cause, action } });
+      openReports();
+    } catch (er) { openReports(er.message); }
   }));
 }
 
@@ -669,6 +840,22 @@ function pick(ev) {
   return ray.intersectObjects(vis, false)[0] || null;
 }
 canvasEl.addEventListener('pointerdown', (ev) => {
+  if (state.edit && state.routing && ev.shiftKey && ev.button === 0) {
+    const c = state.site.cameras.find((x) => x.camera_name === state.routing);
+    pick(ev);
+    const p = new THREE.Vector3();
+    if (c && ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -floorY(c.floor)), p)) {
+      const pts = parseCablePath(c.cable_path);
+      if (pts.length >= 50) { log('เส้นทางสายมีได้ไม่เกิน 50 จุด', 'warn'); return; }
+      const q = toPlan(c.floor, p);
+      pts.push({ x: round1(q.x), y: round1(q.y) });
+      c.cable_path = pts.map((w) => `${w.x},${w.y}`).join(';');
+      markDirty();
+      rebuildCables();
+      renderPanel();
+    }
+    return;
+  }
   const hit = pick(ev);
   down = { x: ev.clientX, y: ev.clientY, hit };
   if (state.edit && hit && ev.button === 0) {
@@ -730,11 +917,52 @@ canvasEl.addEventListener('pointerup', (ev) => {
   down = null;
 });
 
+function stopRouting() {
+  if (!state.routing) return;
+  state.routing = null;
+  $('chkEdit').dispatchEvent(new Event('change'));
+  rebuildCables();
+}
+
+// ------------------------------------------------------------------ มุมมอง: EXPLODE / TOP 2D / ISO 3D / สาย
+function renderViewTools() {
+  const box = $('viewTools');
+  if (!box) return;
+  const cableTxt = { all: 'สาย: ทั้งหมด', selected: 'สาย: ที่เลือก', none: 'สาย: ซ่อน' }[state.cableMode];
+  box.innerHTML = `<button data-v="explode" class="${state.explode ? 'active' : ''}" title="กางชั้นให้ห่างกัน">EXPLODE</button>`
+    + `<button data-v="iso" class="${state.view === 'iso' ? 'active' : ''}" title="มุมมอง 3 มิติ หมุนได้">ISO 3D</button>`
+    + `<button data-v="top" class="${state.view === 'top' ? 'active' : ''}" title="มองจากด้านบนเหมือนผัง 2 มิติ">TOP 2D</button>`
+    + `<button data-v="cable" title="แสดงสาย LAN ทั้งหมด / เฉพาะอุปกรณ์ที่เลือก / ซ่อน">${cableTxt}</button>`;
+}
+function viewCenter() {
+  const f = state.floorFilter;
+  return f === 'all' ? [new THREE.Vector3(0, floorY(state.site.floors.at(-1).floor) / 2, 0), state.explode ? 140 : 95] : [new THREE.Vector3(0, floorY(f), 0), 55];
+}
+function setViewMode(v) {
+  if (v === 'explode') {
+    state.explode = !state.explode;
+    buildScene();
+    const [t, d] = viewCenter();
+    flyTo(t, d);
+  } else if (v === 'cable') {
+    state.cableMode = { all: 'selected', selected: 'none', none: 'all' }[state.cableMode];
+    applyFloorFilter();
+  } else {
+    state.view = v;
+    controls.enableRotate = v !== 'top';
+    const [t, d] = viewCenter();
+    flyTo(t, d, v === 'iso' ? new THREE.Vector3(0.55, 0.6, 0.7) : null);
+  }
+  renderViewTools();
+}
+$('viewTools')?.addEventListener('click', (e) => { const b = e.target.closest('[data-v]'); if (b) setViewMode(b.dataset.v); });
+
 // กล้องบินไปยังจุด
 let flight = null;
-function flyTo(target, dist) {
-  const dir = camera.position.clone().sub(controls.target).normalize();
-  if (dir.y < 0.35) { dir.y = 0.6; dir.normalize(); }
+function flyTo(target, dist, forceDir = null) {
+  let dir = forceDir ? forceDir.clone().normalize() : camera.position.clone().sub(controls.target).normalize();
+  if (state.view === 'top') { dir = new THREE.Vector3(0, 1, 0.001).normalize(); dist *= 1.25; }
+  else if (dir.y < 0.35 || dir.y > 0.98) { dir.y = 0.6; dir.normalize(); if (!Number.isFinite(dir.x) || Math.hypot(dir.x, dir.z) < 0.05) dir = new THREE.Vector3(0.55, 0.6, 0.7).normalize(); }
   flight = { t0: performance.now(), fromT: controls.target.clone(), toT: target.clone(),
     fromP: camera.position.clone(), toP: target.clone().add(dir.multiplyScalar(dist)) };
 }
@@ -1199,6 +1427,10 @@ async function openSite(id, { keepView = false } = {}) {
   state.plans = Object.fromEntries(d.plans.map((p) => [p.floor, p]));
   show('siteView');
   loadSite(d.register, keepView);
+  fillZones(d.site);
+  state.alerts = [];
+  $('alertCount').textContent = '0';
+  refreshAlerts();
   updateMode();
   updateTitle();
 }
@@ -1213,7 +1445,9 @@ function loadSite(site, keepView = false) {
   state.lastPing = null;
   state.dirty = false;
   state.saveSource = 'edit';
+  state.routing = null;
   state.floorFilter = site.floors.some((f) => f.floor === keepFloor) ? keepFloor : 'all';
+  renderViewTools();
   $('btnSave').hidden = true;
   $('panel').hidden = true;
   $('lastPing').textContent = 'ยังไม่ได้ RE-PING';
@@ -1223,6 +1457,17 @@ function loadSite(site, keepView = false) {
   resize();
   setFloor(state.floorFilter);
 }
+
+// โซน: สลับไปอาคาร/ไซต์อื่นในจังหวัดเดียวกันได้ทันที (เหมือนตัวเลือก ZONE ในคลิป)
+async function fillZones(site) {
+  const sel = $('zoneSel');
+  try {
+    const sites = await api(`/sites?province=${site.province_id}`);
+    sel.innerHTML = sites.map((x) => `<option value="${x.id}" ${x.id === site.id ? 'selected' : ''}>${esc(x.code)} · ${esc(x.name)}</option>`).join('');
+    sel.hidden = sites.length < 2;
+  } catch { sel.hidden = true; }
+}
+$('zoneSel').onchange = (e) => { location.hash = `#/site/${e.target.value}`; };
 
 // ------------------------------------------------------------------ เส้นทาง (#/ , #/province/<id> , #/site/<id>)
 let currentHash = null;
@@ -1258,6 +1503,8 @@ $('btnDetect').onclick = openDetectDialog;
 $('btnSettings').onclick = openSettings;
 $('btnSave').onclick = saveRegister;
 $('btnHistory').onclick = () => openHistory();
+$('btnReports').onclick = () => openReports();
+$('btnAlerts').onclick = openAlerts;
 $('btnBack').onclick = () => { location.hash = state.meta ? `#/province/${state.meta.province_id}` : '#/cctv'; };
 $('btnLogout').onclick = logout;
 $('btnLogout2').onclick = logout;
@@ -1274,6 +1521,7 @@ $('btnNewSite').onclick = openNewSite;
 $('btnUsers').onclick = openUsers;
 $('chkEdit').onchange = (e) => {
   state.edit = e.target.checked;
+  if (!state.edit) stopRouting();
   $('hint').textContent = state.edit
     ? 'โหมดแก้ไข: ลากจุดกล้องหรือตู้ Rack เพื่อย้าย · คลิกกล้องเพื่อปรับทิศ · เสร็จแล้วกด "บันทึก"'
     : 'ลากเพื่อหมุน · ล้อเมาส์เพื่อซูม · คลิกขวาลากเพื่อเลื่อน · คลิกจุดกล้องหรือตู้ Rack เพื่อดูรายละเอียด';

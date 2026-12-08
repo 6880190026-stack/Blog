@@ -90,7 +90,8 @@ function parseHashQuery(h) {
 // ------------------------------------------------------------------ Dashboard (Screen 1)
 async function dashboard() {
   setNav('dash');
-  const d = (await api('/dashboard')).data;
+  const [d, alerts, inv] = await Promise.all([api('/dashboard').then((r) => r.data), H.api('/alerts').catch(() => []),
+    api('/inventory/summary').then((r) => r.data).catch(() => null)]);
   const k = d.kpi;
   const card = (label, v, href, cls = '') => `<a class="kpi ${cls}" href="${href}"><span class="k">${label}</span><span class="v">${v ?? '–'}</span></a>`;
   const bars = (obj, labels, order) => {
@@ -112,12 +113,19 @@ async function dashboard() {
       <div class="kpi"><span class="k">Monitoring Coverage</span><span class="v">${k.monitoringCoverage === null ? '–' : `${k.monitoringCoverage}%`}</span></div>
       <div class="kpi"><span class="k">Data Completeness</span><span class="v">${k.dataCompleteness === null ? '–' : `${k.dataCompleteness}%`}</span></div>
       <div class="kpi"><span class="k">ประกันหมดแล้ว (ยังใช้งาน)</span><span class="v">${k.warrantyExpired}</span></div>
+      ${inv ? `<a class="kpi ${inv.pendingApproval ? 'warn' : ''}" href="#/inventory/docs?status=SUBMITTED"><span class="k">ใบเบิกรออนุมัติ</span><span class="v">${inv.pendingApproval}</span></a>
+      <a class="kpi ${inv.lowStock ? 'bad' : ''}" href="#/inventory?lowStock=true"><span class="k">อะไหล่ใกล้หมด</span><span class="v">${inv.lowStock}</span></a>
+      <a class="kpi ${inv.overdue ? 'bad' : ''}" href="#/inventory/docs?overdue=true"><span class="k">ยืมเกินกำหนดคืน</span><span class="v">${inv.overdue}</span></a>` : ''}
     </div>
     <div class="cols">
       <section class="box"><h2>ตามวงจรชีวิต</h2>${bars(d.byLifecycle, LC_TH, st.meta.lifecycle)}</section>
       <section class="box"><h2>ตามกลุ่มอุปกรณ์</h2>${bars(d.byCategory, CAT_TH, st.meta.categories)}</section>
       <section class="box"><h2>สถานะการทำงาน</h2>${bars(d.byOperational, OP_TH, st.meta.operational)}</section>
     </div>
+    ${alerts.length ? `<section class="box alertbox"><h2>🔔 แจ้งเตือนจากผัง CCTV (${alerts.length})</h2>
+      ${alerts.slice(0, 8).map((a) => `<div class="alert ${a.level === 'medium' ? 'warn' : 'bad'}"><a href="#/site/${a.siteId}"><b>${esc(a.siteCode)}</b></a> · ${esc(a.title)}
+        <span class="note">ตั้งแต่ ${fmtDT(a.since)} · ${esc(a.detail)}</span></div>`).join('')}
+      ${alerts.length > 8 ? `<div class="note">และอีก ${alerts.length - 8} รายการ</div>` : ''}</section>` : ''}
     <section class="box"><h2>การเปลี่ยนสถานะล่าสุด</h2>
       ${d.recentChanges.length ? `<div class="tblwrap"><table class="grid"><tr><th>เวลา</th><th>อุปกรณ์</th><th>มิติ</th><th>สถานะ</th><th>โดย</th><th>เหตุผล</th></tr>
       ${d.recentChanges.map((r) => `<tr><td>${fmtDT(r.changedAt)}</td><td><a href="#/equipment/${r.equipmentId}">${esc(r.assetTag)}</a> <span class="note">${esc(r.equipmentName)}</span></td>
@@ -663,11 +671,287 @@ async function auditPage(h) {
   });
 }
 
+// ------------------------------------------------------------------ เบิก-ยืม-คืน (Inventory)
+const ICAT_TH = { CCTV: 'CCTV', COMPUTER: 'Computer', NETWORK: 'Network', POWER: 'Power', ACCESSORY: 'Accessory', OTHER: 'อื่น ๆ' };
+const ICAT_IC = { CCTV: '◉', COMPUTER: '▭', NETWORK: '⇄', POWER: '⚡', ACCESSORY: '✚', OTHER: '◇' };
+const DOC_TH = { ISSUE: 'เบิก', BORROW: 'ยืม', RETURN: 'คืน' };
+const RS_TH = { DRAFT: 'ร่าง', SUBMITTED: 'รออนุมัติ', APPROVED: 'อนุมัติแล้ว', COMPLETED: 'จ่าย/รับแล้ว', RETURNED: 'คืนครบแล้ว', CANCELLED: 'ยกเลิก' };
+const ACT_TH = { submit: 'ส่งอนุมัติ', approve: 'อนุมัติ', complete: 'จ่ายของ / รับของ', return: 'รับคืน (ยืม)', cancel: 'ยกเลิกเอกสาร' };
+const rsBadge = (v) => `<span class="badge rs-${esc(v)}">${esc(RS_TH[v] || v)}</span>`;
+st.cart = new Map(); // itemId → qty
+function invTabs(key) {
+  return `<div class="tabs">${[['cat', '#/inventory', 'คลังอุปกรณ์'], ['new', '#/inventory/new', `สร้างเอกสาร${st.cart.size ? ` (${st.cart.size})` : ''}`], ['docs', '#/inventory/docs', 'ประวัติเอกสาร']]
+    .filter(([k]) => k !== 'new' || perm('inventory.request'))
+    .map(([k, href, t]) => `<a class="btnlink ${k === key ? 'tabon' : ''}" href="${href}">${t}</a>`).join('')}</div>`;
+}
+
+async function inventoryPage(h) {
+  setNav('inv');
+  const qs = parseHashQuery(h);
+  const cat = qs.get('category') || '';
+  const params = new URLSearchParams({ activeOnly: perm('inventory.manage') ? 'false' : 'true' });
+  if (cat) params.set('category', cat);
+  if (qs.get('q')) params.set('q', qs.get('q'));
+  if (qs.get('lowStock')) params.set('lowStock', 'true');
+  const items = (await api(`/inventory/items?${params}`)).data;
+  st.items = Object.fromEntries(items.map((i) => [i.itemId, i]));
+  const canReq = perm('inventory.request');
+  const canMng = perm('inventory.manage');
+  main(`
+    <div class="page-h"><h1>ระบบเบิก-ยืม-คืนอุปกรณ์</h1>${canMng ? '<button class="primary" id="itNew">+ เพิ่มอุปกรณ์ในคลัง</button>' : ''}</div>
+    ${invTabs('cat')}
+    <form id="itFilter" class="filters">
+      <input type="search" name="q" placeholder="ค้นหารหัส / ชื่อ / ยี่ห้อ / รุ่น" value="${esc(qs.get('q') || '')}">
+      <div class="chips">${['', ...Object.keys(ICAT_TH)].map((c) => `<a href="#/inventory${c ? `?category=${c}` : ''}" class="chip ${c === cat ? 'on' : ''}">${c ? `${ICAT_IC[c]} ${ICAT_TH[c]}` : 'ทั้งหมด'}</a>`).join('')}</div>
+      <label class="toggle"><input type="checkbox" name="lowStock" value="true" ${qs.get('lowStock') ? 'checked' : ''}> เฉพาะใกล้หมด</label>
+      <button class="primary">ค้นหา</button>
+    </form>
+    <div class="invwrap">
+      <div class="itemgrid">${items.length ? items.map((i) => `
+        <div class="itemcard ${i.isActive ? '' : 'off'}">
+          <div class="ic cat-${esc(i.category)}">${ICAT_IC[i.category] || '◇'}</div>
+          <div class="nm">${esc(i.itemName)}</div>
+          <div class="note">${esc(i.itemCode)}${i.brand ? ` · ${esc(i.brand)}` : ''}${i.model ? ` ${esc(i.model)}` : ''}</div>
+          <div class="stock ${i.lowStock ? 'low' : ''}">คงเหลือ <b>${i.stockQty}</b> ${esc(i.unit)}${i.lowStock ? ' · ใกล้หมด' : ''}${i.onLoan ? ` · ยืมอยู่ ${i.onLoan}` : ''}</div>
+          ${canReq && i.isActive ? `<div class="stepper"><button type="button" data-dec="${i.itemId}">−</button><span>${st.cart.get(i.itemId) || 0}</span><button type="button" data-inc="${i.itemId}">+</button></div>` : ''}
+          ${canMng ? `<div class="mini"><a href="#" data-rcv="${i.itemId}">รับเข้า</a> · <a href="#" data-adj="${i.itemId}">ปรับยอด</a> · <a href="#" data-edit="${i.itemId}">แก้ไข</a> · <a href="#" data-mv="${i.itemId}">ประวัติ</a></div>` : ''}
+        </div>`).join('') : '<div class="empty">ยังไม่มีอุปกรณ์ในคลัง</div>'}</div>
+      ${canReq ? `<aside class="cart box"><h2>รายการที่เลือก (${st.cart.size})</h2><div id="cartBody"></div></aside>` : ''}
+    </div>`);
+  const renderCart = () => {
+    const box = $('cartBody');
+    if (!box) return;
+    const rows = [...st.cart].map(([id, n]) => ({ it: st.items[id] || st.cartInfo?.[id], n })).filter((x) => x.it);
+    box.innerHTML = rows.length ? `${rows.map(({ it, n }) => `<div class="cartrow"><span>${esc(it.itemName)}</span><b>${n} ${esc(it.unit)}</b></div>`).join('')}
+      <a class="btnlink primary" href="#/inventory/new">สร้างเอกสาร ›</a> <a href="#" id="cartClear" class="note">ล้าง</a>` : '<div class="note">กด + ที่อุปกรณ์เพื่อเลือก</div>';
+    $('cartClear')?.addEventListener('click', (e) => { e.preventDefault(); st.cart.clear(); inventoryPage(h); });
+  };
+  st.cartInfo = { ...(st.cartInfo || {}), ...st.items };
+  renderCart();
+  const M = $('assetMain');
+  M.querySelectorAll('[data-inc],[data-dec]').forEach((b) => b.addEventListener('click', () => {
+    const id = b.dataset.inc || b.dataset.dec;
+    const n = Math.max(0, (st.cart.get(id) || 0) + (b.dataset.inc ? 1 : -1));
+    if (n) st.cart.set(id, n); else st.cart.delete(id);
+    b.parentElement.querySelector('span').textContent = n;
+    renderCart();
+    M.querySelector('.tabs').outerHTML = invTabs('cat');
+  }));
+  $('itFilter').onsubmit = (ev) => {
+    ev.preventDefault();
+    const n = new URLSearchParams();
+    for (const [k, v] of new FormData(ev.target)) if (v) n.set(k, v);
+    if (cat) n.set('category', cat);
+    location.hash = `#/inventory${n.toString() ? `?${n}` : ''}`;
+  };
+  const again = () => inventoryPage(h);
+  if ($('itNew')) $('itNew').onclick = () => itemDialog(null, again);
+  M.querySelectorAll('[data-edit]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); itemDialog(st.items[a.dataset.edit], again); }));
+  M.querySelectorAll('[data-rcv],[data-adj]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); stockDialog(st.items[a.dataset.rcv || a.dataset.adj], a.dataset.rcv ? 'receive' : 'adjust', again); }));
+  M.querySelectorAll('[data-mv]').forEach((a) => a.addEventListener('click', async (e) => {
+    e.preventDefault();
+    const it = st.items[a.dataset.mv];
+    const mv = (await api(`/inventory/items/${it.itemId}/movements`)).data;
+    const RS = { RECEIVE: 'รับเข้า', ISSUE: 'เบิก', BORROW: 'ยืม', RETURN: 'คืน', ADJUST: 'ปรับยอด' };
+    H.showDialog(`<h2>ความเคลื่อนไหว ${esc(it.itemCode)} · ${esc(it.itemName)}</h2><div class="scroll"><table class="grid"><tr><th>เวลา</th><th>รายการ</th><th>จำนวน</th><th>คงเหลือ</th><th>เอกสาร / หมายเหตุ</th><th>โดย</th></tr>
+      ${mv.map((m) => `<tr><td>${fmtDT(m.at)}</td><td>${RS[m.reason] || m.reason}</td><td>${m.qtyChange > 0 ? '+' : ''}${m.qtyChange}</td><td>${m.balance}</td>
+        <td>${m.reqId ? `<a href="#/inventory/req/${m.reqId}">${esc(m.reqNo)}</a>` : esc(m.note)}</td><td>${esc(m.by || '')}</td></tr>`).join('')}</table></div>`);
+  }));
+}
+
+function itemDialog(it, done, err = '', keep = null) {
+  const k = keep || it || {};
+  H.showDialog(`<h2>${it ? `แก้ไข ${esc(it.itemCode)}` : 'เพิ่มอุปกรณ์ในคลัง'}</h2><div class="form">
+    <div class="row"><label>รหัส * <input type="text" id="iCode" value="${esc(k.itemCode || '')}" maxlength="50"></label>
+      <label style="grid-column: span 2">ชื่ออุปกรณ์ * <input type="text" id="iName" value="${esc(k.itemName || '')}" maxlength="200"></label></div>
+    <div class="row"><label>หมวด <select id="iCat">${opt(Object.keys(ICAT_TH), k.category || 'OTHER', ICAT_TH)}</select></label>
+      <label>ยี่ห้อ <input type="text" id="iBrand" value="${esc(k.brand || '')}"></label><label>รุ่น <input type="text" id="iModel" value="${esc(k.model || '')}"></label></div>
+    <div class="row"><label>หน่วยนับ <input type="text" id="iUnit" value="${esc(k.unit || 'ชิ้น')}"></label>
+      <label>แจ้งเตือนเมื่อเหลือไม่เกิน <input type="number" id="iMin" min="0" value="${esc(k.minQty ?? 0)}"></label>
+      ${it ? `<label class="toggle"><input type="checkbox" id="iActive" ${k.isActive === false ? '' : 'checked'}> เปิดใช้งาน</label>` : `<label>ยอดยกมา <input type="number" id="iStock" min="0" value="0"></label>`}</div>
+    <label>หมายเหตุ <input type="text" id="iNote" value="${esc(k.note || '')}"></label>${err}</div>`, [['save', 'บันทึก']]);
+  H.onDialogClose(async (v) => {
+    if (v !== 'save') return;
+    const body = { itemCode: $('iCode').value.trim(), itemName: $('iName').value.trim(), category: $('iCat').value, brand: $('iBrand').value,
+      model: $('iModel').value, unit: $('iUnit').value, minQty: Number($('iMin').value || 0), note: $('iNote').value };
+    if (it) body.isActive = $('iActive').checked; else body.stockQty = Number($('iStock').value || 0);
+    try {
+      await api(it ? `/inventory/items/${it.itemId}` : '/inventory/items', { method: it ? 'PATCH' : 'POST', body });
+      flash('บันทึกอุปกรณ์แล้ว'); done();
+    } catch (er) { itemDialog(it, done, errorBox(er), { ...k, ...body }); }
+  });
+}
+function stockDialog(it, mode, done, err = '') {
+  H.showDialog(`<h2>${mode === 'receive' ? 'รับเข้าคลัง' : 'ปรับยอดตามการตรวจนับ'} — ${esc(it.itemName)}</h2><div class="form">
+    <p class="note">คงเหลือในระบบ ${it.stockQty} ${esc(it.unit)}</p>
+    <label>${mode === 'receive' ? 'จำนวนที่รับเข้า' : 'ยอดที่นับได้จริง'} <input type="number" id="sQty" min="0" value="${mode === 'receive' ? 1 : it.stockQty}"></label>
+    <label>${mode === 'receive' ? 'อ้างอิง (เลข PO / ใบส่งของ)' : 'เหตุผล *'} <input type="text" id="sNote" maxlength="500"></label>${err}</div>`, [['ok', 'บันทึก']]);
+  H.onDialogClose(async (v) => {
+    if (v !== 'ok') return;
+    try {
+      await api(`/inventory/items/${it.itemId}/${mode}`, { method: 'POST', body: { qty: Number($('sQty').value), note: $('sNote').value.trim() } });
+      flash('บันทึกยอดแล้ว'); done();
+    } catch (er) { stockDialog(it, mode, done, errorBox(er)); }
+  });
+}
+
+async function reqForm(id) {
+  setNav('inv');
+  if (!perm('inventory.request')) { main('<div class="alert bad">สิทธิ์ไม่พอ</div>'); return; }
+  const [ref, items, ex] = await Promise.all([loadRef(), api('/inventory/items?activeOnly=true').then((r) => r.data),
+    id ? api(`/inventory/requisitions/${id}`).then((r) => r.data) : null]);
+  const byId = Object.fromEntries(items.map((i) => [i.itemId, i]));
+  let lines = ex ? ex.lines.map((l) => ({ itemId: l.itemId, qty: l.qty, serialNo: l.serialNo, stkCode: l.stkCode, note: l.note }))
+    : [...st.cart].map(([itemId, qty]) => ({ itemId, qty, serialNo: '', stkCode: '', note: '' }));
+  const me = H.me();
+  const v = (k, d = '') => esc(ex?.[k] ?? d);
+  main(`
+    <div class="page-h"><h1>${ex ? `แก้ไขเอกสาร ${esc(ex.reqNo)}` : 'สร้างเอกสาร เบิก / ยืม / คืน'}</h1></div>
+    ${ex ? '' : invTabs('new')}
+    <form id="rqForm" class="form wide" novalidate>
+      <fieldset><legend>ข้อมูลเอกสาร</legend><div class="row">
+        <label>ประเภท <select name="docType" ${ex ? 'disabled' : ''}>${opt(Object.keys(DOC_TH), ex?.docType || 'ISSUE', DOC_TH)}</select></label>
+        <label>สถานที่ใช้งาน <select name="locationId">${locOptions(ref.locs, ex?.locationId || '')}</select></label>
+        <label>หน่วยงาน <select name="orgUnitId">${refOptions(ref.orgs, 'orgUnitId', (o) => `${o.orgUnitCode} · ${o.orgUnitName}`, ex?.orgUnitId || '')}</select></label>
+        <label>ผู้ขอ * <input name="requesterName" value="${v('requesterName', me.display_name || me.username)}" maxlength="150"></label>
+        <label>ตำแหน่ง <input name="requesterPosition" value="${v('requesterPosition')}" maxlength="150"></label>
+        <label>เบอร์โทร <input name="requesterPhone" value="${v('requesterPhone')}" maxlength="40"></label>
+        <label>ต้องการใช้วันที่ <input type="date" name="neededDate" value="${v('neededDate')}"></label>
+        <label class="due">กำหนดคืน (ยืม) <input type="date" name="dueDate" value="${v('dueDate')}"></label>
+        <label class="span3">วัตถุประสงค์ <textarea name="purpose" rows="2" maxlength="2000">${v('purpose')}</textarea></label>
+      </div><p class="note">เลขที่เอกสารออกอัตโนมัติ เช่น LCH-REQ-6912-001 = รหัสไซต์ · ประเภท · ปี พ.ศ. + เดือน · ลำดับ</p></fieldset>
+      <fieldset><legend>รายการอุปกรณ์</legend><div id="rqLines"></div>
+        <div class="inline"><select id="addItem"><option value="">— เพิ่มอุปกรณ์ —</option>${items.map((i) => `<option value="${i.itemId}">${esc(i.itemCode)} · ${esc(i.itemName)} (คงเหลือ ${i.stockQty})</option>`).join('')}</select></div>
+      </fieldset>
+      <div id="rqErr"></div>
+      <div class="formbar"><button type="submit" data-submit="0">บันทึกร่าง</button><button type="submit" class="primary" data-submit="1">${ex?.status === 'SUBMITTED' ? 'บันทึก' : 'บันทึกและส่งอนุมัติ'}</button>
+        <a class="btnlink" href="${ex ? `#/inventory/req/${ex.reqId}` : '#/inventory'}">ยกเลิก</a></div>
+    </form>`);
+  const f = $('rqForm');
+  const syncDue = () => { f.querySelector('.due').hidden = f.docType.value !== 'BORROW'; };
+  f.docType.onchange = syncDue; syncDue();
+  const draw = () => {
+    $('rqLines').innerHTML = lines.length ? `<div class="tblwrap"><table class="grid"><tr><th>#</th><th>อุปกรณ์</th><th>คงเหลือ</th><th>จำนวน</th><th>Serial No.</th><th>STK No.</th><th>หมายเหตุ</th><th></th></tr>
+      ${lines.map((l, i) => { const it = byId[l.itemId]; return `<tr><td>${i + 1}</td><td>${esc(it?.itemName || '(ปิดใช้งาน)')}<div class="note">${esc(it?.itemCode || '')}</div></td>
+        <td>${it ? `${it.stockQty} ${esc(it.unit)}` : ''}</td><td><input type="number" min="1" data-i="${i}" data-k="qty" value="${l.qty}" class="qty"></td>
+        <td><input data-i="${i}" data-k="serialNo" value="${esc(l.serialNo)}"></td><td><input data-i="${i}" data-k="stkCode" value="${esc(l.stkCode)}"></td>
+        <td><input data-i="${i}" data-k="note" value="${esc(l.note)}"></td><td><button type="button" data-rm="${i}">ลบ</button></td></tr>`; }).join('')}</table></div>`
+      : '<div class="note">ยังไม่มีรายการ เลือกจากคลังอุปกรณ์หรือเพิ่มจากช่องด้านล่าง</div>';
+    $('rqLines').querySelectorAll('input[data-i]').forEach((inp) => inp.addEventListener('input', () => {
+      const l = lines[Number(inp.dataset.i)];
+      l[inp.dataset.k] = inp.dataset.k === 'qty' ? Number(inp.value) : inp.value;
+    }));
+    $('rqLines').querySelectorAll('[data-rm]').forEach((b) => b.addEventListener('click', () => { lines.splice(Number(b.dataset.rm), 1); draw(); }));
+  };
+  draw();
+  $('addItem').onchange = (e) => {
+    const idv = e.target.value;
+    if (!idv) return;
+    const hit = lines.find((l) => l.itemId === idv);
+    if (hit) hit.qty += 1; else lines.push({ itemId: idv, qty: 1, serialNo: '', stkCode: '', note: '' });
+    e.target.value = '';
+    draw();
+  };
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const submit = ev.submitter?.dataset.submit === '1';
+    const val = (n) => f[n].value.trim();
+    const body = { docType: ex?.docType || val('docType'), locationId: val('locationId') || null, orgUnitId: val('orgUnitId') || null,
+      requesterName: val('requesterName'), requesterPosition: val('requesterPosition'), requesterPhone: val('requesterPhone'),
+      neededDate: val('neededDate') || null, dueDate: val('dueDate') || null, purpose: val('purpose'), lines };
+    try {
+      let out;
+      if (ex) {
+        out = (await api(`/inventory/requisitions/${ex.reqId}`, { method: 'PATCH', body: { ...body, version: ex.version } })).data;
+        if (submit && out.status === 'DRAFT') out = (await api(`/inventory/requisitions/${ex.reqId}/actions/submit`, { method: 'POST', body: {} })).data;
+      } else {
+        out = (await api('/inventory/requisitions', { method: 'POST', body: { ...body, submit } })).data;
+        st.cart.clear();
+      }
+      flash(`บันทึกเอกสาร ${out.reqNo} แล้ว`);
+      location.hash = `#/inventory/req/${out.reqId}`;
+    } catch (er) { $('rqErr').innerHTML = errorBox(er); }
+  };
+}
+
+async function reqList(h) {
+  setNav('inv');
+  const qs = parseHashQuery(h);
+  const p = new URLSearchParams();
+  for (const k of ['status', 'docType', 'q', 'overdue', 'mine']) if (qs.get(k)) p.set(k, qs.get(k));
+  const rows = (await api(`/inventory/requisitions?${p}`)).data;
+  main(`
+    <div class="page-h"><h1>ประวัติเอกสาร เบิก / ยืม / คืน</h1></div>
+    ${invTabs('docs')}
+    <form id="rqFilter" class="filters">
+      <input type="search" name="q" placeholder="เลขที่เอกสาร / ผู้ขอ / วัตถุประสงค์" value="${esc(qs.get('q') || '')}">
+      <select name="docType">${opt(Object.keys(DOC_TH), qs.get('docType'), DOC_TH, 'ทุกประเภท')}</select>
+      <select name="status">${opt(Object.keys(RS_TH), qs.get('status'), RS_TH, 'ทุกสถานะ')}</select>
+      <label class="toggle"><input type="checkbox" name="mine" value="true" ${qs.get('mine') ? 'checked' : ''}> ของฉัน</label>
+      <label class="toggle"><input type="checkbox" name="overdue" value="true" ${qs.get('overdue') ? 'checked' : ''}> ยืมเกินกำหนด</label>
+      <button class="primary">ค้นหา</button><a class="btnlink" href="#/inventory/docs">ล้าง</a>
+    </form>
+    ${rows.length ? `<div class="tblwrap"><table class="grid eq"><tr><th>เลขที่</th><th>ประเภท</th><th>ผู้ขอ</th><th>สถานที่</th><th>รายการ</th><th>สร้างเมื่อ</th><th>สถานะ</th><th></th></tr>
+    ${rows.map((r) => `<tr data-go="${r.reqId}"><td class="mono"><a href="#/inventory/req/${r.reqId}">${esc(r.reqNo)}</a></td><td>${DOC_TH[r.docType]}</td>
+      <td>${esc(r.requesterName)}</td><td>${esc(r.locationName || '–')}</td><td>${r.itemCount} รายการ / ${r.totalQty} ชิ้น</td><td class="note">${fmtDT(r.createdAt)}</td>
+      <td>${rsBadge(r.status)}${r.docType === 'BORROW' && r.status === 'COMPLETED' && r.dueDate && r.dueDate < new Date().toISOString().slice(0, 10) ? ' <span class="badge cr-CRITICAL">เกินกำหนดคืน</span>' : ''}</td>
+      <td><a class="btnlink" href="api/v1/inventory/requisitions/${r.reqId}/docx" download>Word</a></td></tr>`).join('')}</table></div>`
+    : '<div class="empty">ยังไม่มีเอกสาร</div>'}`);
+  $('rqFilter').onsubmit = (ev) => {
+    ev.preventDefault();
+    const n = new URLSearchParams();
+    for (const [k, v] of new FormData(ev.target)) if (v) n.set(k, v);
+    location.hash = `#/inventory/docs${n.toString() ? `?${n}` : ''}`;
+  };
+  $('assetMain').querySelectorAll('tr[data-go]').forEach((tr) => {
+    tr.onclick = (ev) => { if (!ev.target.closest('a')) location.hash = `#/inventory/req/${tr.dataset.go}`; };
+  });
+}
+
+async function reqDetail(id) {
+  setNav('inv');
+  const r = (await api(`/inventory/requisitions/${id}`)).data;
+  const me = H.me();
+  const canEdit = ['DRAFT', 'SUBMITTED'].includes(r.status) && (r.createdById === me.id || perm('inventory.manage'));
+  const steps = [['สร้าง', r.createdAt, r.createdBy], ['อนุมัติ', r.approvedAt, r.approvedBy], [r.docType === 'RETURN' ? 'รับของ' : 'จ่ายของ', r.completedAt, r.completedBy],
+    ...(r.docType === 'BORROW' ? [['รับคืน', r.returnedAt, '']] : [])];
+  main(`
+    <div class="crumb"><a href="#/inventory/docs">ประวัติเอกสาร</a> › ${esc(r.reqNo)}</div>
+    <div class="page-h"><div><h1>${DOC_TH[r.docType]}อุปกรณ์ · <span class="mono">${esc(r.reqNo)}</span></h1><div class="sum">${rsBadge(r.status)}
+      ${r.docType === 'BORROW' && r.dueDate ? `กำหนดคืน ${fmtD(r.dueDate)}` : ''}</div></div>
+      <div class="actions">
+        <a class="btnlink" href="api/v1/inventory/requisitions/${r.reqId}/docx" download>ดาวน์โหลด Word</a>
+        ${canEdit ? `<a class="btnlink" href="#/inventory/req/${r.reqId}/edit">แก้ไข</a>` : ''}
+        ${r.allowedActions.map((a) => `<button data-act="${a}" class="${a === 'cancel' ? 'danger' : 'primary'}">${ACT_TH[a]}</button>`).join('')}
+      </div></div>
+    <div class="cols"><section class="box"><h2>ผู้ขอ</h2><table class="kv">
+      <tr><td>ชื่อ</td><td>${esc(r.requesterName)}</td></tr><tr><td>ตำแหน่ง</td><td>${esc(r.requesterPosition || '–')}</td></tr>
+      <tr><td>โทร</td><td>${esc(r.requesterPhone || '–')}</td></tr><tr><td>หน่วยงาน</td><td>${esc(r.orgUnitName || '–')}</td></tr>
+      <tr><td>สถานที่ใช้งาน</td><td>${esc(r.locationName || '–')}</td></tr><tr><td>ต้องการใช้</td><td>${fmtD(r.neededDate)}</td></tr>
+      <tr><td>วัตถุประสงค์</td><td>${esc(r.purpose || '–')}</td></tr></table></section>
+      <section class="box"><h2>ขั้นตอน</h2><ol class="steps">${steps.map(([t, at, by]) => `<li class="${at ? 'done' : ''}"><b>${t}</b> ${at ? `${fmtDT(at)}${by ? ` · ${esc(by)}` : ''}` : '<span class="note">รอ</span>'}</li>`).join('')}</ol></section></div>
+    <section class="box"><h2>รายการอุปกรณ์</h2><div class="tblwrap"><table class="grid"><tr><th>#</th><th>รหัส</th><th>รายการ</th><th>ยี่ห้อ / รุ่น</th><th>จำนวน</th><th>Serial No.</th><th>STK No.</th><th>หมายเหตุ</th><th>คงเหลือในคลัง</th></tr>
+      ${r.lines.map((l) => `<tr><td>${l.lineNo}</td><td class="mono">${esc(l.itemCode)}</td><td>${esc(l.itemName)}</td><td>${esc(l.brand)} ${esc(l.model)}</td>
+        <td>${l.qty} ${esc(l.unit)}</td><td>${esc(l.serialNo)}</td><td>${esc(l.stkCode)}</td><td>${esc(l.note)}</td>
+        <td class="${l.stockQty < l.qty && ['SUBMITTED', 'APPROVED'].includes(r.status) && r.docType !== 'RETURN' ? 'lowcell' : ''}">${l.stockQty}</td></tr>`).join('')}</table></div></section>
+    <div id="rqActErr"></div>`);
+  $('assetMain').querySelectorAll('[data-act]').forEach((b) => b.addEventListener('click', async () => {
+    const a = b.dataset.act;
+    if (a === 'cancel' && !confirm(`ยกเลิกเอกสาร ${r.reqNo}?`)) return;
+    if (a === 'complete' && !confirm(r.docType === 'RETURN' ? 'ยืนยันรับของเข้าคลัง (เพิ่มสต็อก)?' : 'ยืนยันจ่ายของ (ตัดสต็อก)?')) return;
+    try {
+      await api(`/inventory/requisitions/${r.reqId}/actions/${a}`, { method: 'POST', body: { version: r.version } });
+      flash(`${ACT_TH[a]}แล้ว`);
+      reqDetail(id);
+    } catch (er) { $('rqActErr').innerHTML = errorBox(er); }
+  }));
+}
+
 // ------------------------------------------------------------------ เส้นทาง
 const UUID_RE = '[0-9a-fA-F-]{36}';
 /** คืน true ถ้าเป็นเส้นทางของโมดูลสินทรัพย์ */
 export function isAssetRoute(h) {
-  return h === '' || h === '#' || h === '#/' || /^#\/(equipment|locations|reference|audit)(\/|\?|$)/.test(h);
+  return h === '' || h === '#' || h === '#/' || /^#\/(equipment|locations|reference|audit|inventory)(\/|\?|$)/.test(h);
 }
 export async function route(h, force = false) {
   void force;
@@ -682,6 +966,11 @@ export async function route(h, force = false) {
     else if ((m = h.match(new RegExp(`^#/equipment/(${UUID_RE})(\\?.*)?$`)))) await equipmentDetail(m[1], h);
     else if (/^#\/equipment(\?|$)/.test(h)) await equipmentList(h);
     else if (/^#\/locations/.test(h)) await locationsPage();
+    else if ((m = h.match(new RegExp(`^#/inventory/req/(${UUID_RE})/edit$`)))) await reqForm(m[1]);
+    else if ((m = h.match(new RegExp(`^#/inventory/req/(${UUID_RE})$`)))) await reqDetail(m[1]);
+    else if (/^#\/inventory\/new/.test(h)) await reqForm(null);
+    else if (/^#\/inventory\/docs/.test(h)) await reqList(h);
+    else if (/^#\/inventory/.test(h)) await inventoryPage(h);
     else if (/^#\/reference/.test(h)) await referencePage(h);
     else if (/^#\/audit/.test(h)) {
       if (!perm('audit.read') || H.me().province_ids) main('<div class="alert bad">Audit Log รวมดูได้เฉพาะ Central Admin และ Auditor ส่วนกลาง</div>');
@@ -698,11 +987,12 @@ function renderNav() {
     ['dash', '#/', '▦', 'แดชบอร์ด'],
     ['eq', '#/equipment', '☰', 'ทะเบียนอุปกรณ์'],
     ['loc', '#/locations', '⌂', 'สถานที่'],
+    ['inv', '#/inventory', '▤', 'เบิก-ยืม-คืน'],
     ['ref', '#/reference', '⚑', 'ข้อมูลอ้างอิง'],
     ['cctv', '#/cctv', '◈', 'ผัง CCTV 3 มิติ'],
     ...(perm('audit.read') && !me.province_ids ? [['audit', '#/audit', '✎', 'Audit Log']] : []),
   ];
-  const later = ['Inventory', 'Maintenance', 'Work Order', 'Reports'];
+  const later = ['Maintenance', 'Work Order', 'Notification'];
   $('sideNav').innerHTML = items.map(([k, href, ic, t]) => `<a data-nav="${k}" href="${href}"><span class="ic">${ic}</span>${t}</a>`).join('')
     + `<div class="soon">ระยะถัดไป<br>${later.map((x) => `<span>${x}</span>`).join('')}</div>`;
 }

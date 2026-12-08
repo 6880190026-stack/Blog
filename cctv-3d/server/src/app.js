@@ -10,6 +10,7 @@ import {
   checkPasswordPolicy, loginBlocked, loginFailed, loginOk, ROLES, hasPerm,
 } from './auth.js';
 import { createAssetRouter, applyAutomatedStatus } from './assets.js';
+import { createOpsRouter, recordPing } from './ops.js';
 import { normalizeRegister, validateRegister, emptyRegister } from '../public/js/register.js';
 import { readRegisterXlsx, writeRegisterXlsx } from './excel.js';
 import * as gateway from './gateway.js';
@@ -128,7 +129,7 @@ export function createApp() {
   app.post('/api/auth/logout', async (req, res) => { await destroySession(req, res); res.json({ ok: true }); });
   app.get('/api/auth/me', requireRole('viewer'), (req, res) => res.json({
     ...req.user,
-    perms: ['equipment.write', 'equipment.lifecycle', 'equipment.assign', 'equipment.operational', 'refdata.write', 'audit.read']
+    perms: ['equipment.write', 'equipment.lifecycle', 'equipment.assign', 'equipment.operational', 'refdata.write', 'audit.read', 'inventory.request', 'inventory.manage']
       .filter((p) => hasPerm(req.user, p)),
   }));
   app.post('/api/auth/password', requireRole('viewer'), async (req, res) => {
@@ -344,7 +345,9 @@ export function createApp() {
       put(reg.data.nvrs, 'nvr_code', result.nvrs);
       assetsUpdated = await applyAutomatedStatus(ipStatus, { userId: req.user.id }).catch((e) => { console.error(e); return 0; });
     }
-    res.json({ ...result, assets_updated: assetsUpdated, at: new Date().toISOString() });
+    // ประวัติอุปกรณ์ดับ (SLA): เปิดเหตุเมื่อ OFF ปิดเมื่อกลับมา ON
+    const incidents = await recordPing(site, reg.data, result).catch((e) => { console.error(e); return null; });
+    res.json({ ...result, assets_updated: assetsUpdated, incidents, at: new Date().toISOString() });
   });
 
   app.post('/api/sites/:id/cameras/:name/:action', requireRole('operator'), async (req, res) => {
@@ -420,6 +423,9 @@ export function createApp() {
     await audit(req, 'user_updated', { target: r.rows[0].username, detail: { ...b, password: b.password ? '***' : undefined } });
     res.json({ ok: true });
   });
+
+  // ---------------------------------------------------------------- SLA / แจ้งเตือน / บันทึกซ่อม / รายงาน
+  app.use('/api', createOpsRouter({ getSite, currentRegister, audit, httpError, intParam }));
 
   // ---------------------------------------------------------------- ทะเบียนสินทรัพย์ (API v1)
   app.use('/api/v1', createAssetRouter());

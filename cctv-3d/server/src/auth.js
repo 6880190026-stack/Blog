@@ -19,6 +19,8 @@ const PERMS = {
   'equipment.operational': ['admin', 'asset_manager', 'operator'],
   'refdata.write': ['admin'],
   'audit.read': ['admin', 'auditor'],
+  'inventory.request': ['admin', 'asset_manager', 'operator'],
+  'inventory.manage': ['admin', 'asset_manager'],
 };
 export const hasPerm = (user, perm) => !!user && (PERMS[perm] || []).includes(user.role);
 export const requirePerm = (perm) => (req, res, next) => {

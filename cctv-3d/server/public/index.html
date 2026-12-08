@@ -69,6 +69,7 @@
           <div class="title" id="siteTitle">–</div>
           <div class="subtitle" id="siteName">–</div>
         </div>
+        <select id="zoneSel" class="zone" title="โซน / อาคารอื่นในจังหวัดเดียวกัน" hidden></select>
       </div>
       <div class="stats" id="stats">
         <div class="stat"><span class="k">กล้อง</span><span class="v" id="stTotal">0</span></div>
@@ -88,6 +89,8 @@
         </label>
         <button id="btnSave" class="primary" hidden>บันทึก</button>
         <button id="btnHistory" title="เวอร์ชันทะเบียนและบันทึกการใช้งาน">ประวัติ</button>
+        <button id="btnReports" title="รายงาน Excel / PDF และประวัติอุปกรณ์ดับ (SLA)">รายงาน</button>
+        <button id="btnAlerts" class="bell" title="ศูนย์แจ้งเตือน">🔔 <span id="alertCount">0</span></button>
         <button id="btnSettings" class="icon" data-role="admin" title="ตั้งค่าไซต์ / Gateway">⚙</button>
         <span class="who" id="whoSite"></span>
         <button id="btnLogout" class="icon" title="ออกจากระบบ">⎋</button>
@@ -98,6 +101,7 @@
     <main class="layout">
       <aside class="left">
         <input type="search" id="search" placeholder="ค้นหาชื่อ, IP, STK …">
+        <div class="floors viewtools" id="viewTools"></div>
         <div class="floors" id="floorTabs"></div>
         <div class="list" id="deviceList"></div>
       </aside>
