@@ -187,7 +187,10 @@ function fixLightPlan(img) {
 function render() {
   const opts = { cams: $('chkCams').checked, table: $('chkTable').checked, log: $('chkLog').checked };
   const sel = $('selFloor').value;
-  const floors = [...D.site.register.floors].sort((a, b) => a.floor - b.floor).filter((f) => sel === 'all' || String(f.floor) === sel);
+  // ทุกชั้น: ข้ามชั้นที่ไม่มีทั้งผังและอุปกรณ์ (เช่น อาคารศูนย์ราชการที่สำนักงานอยู่เฉพาะชั้น 4)
+  const used = (f) => D.site.plans.some((p) => p.floor === f.floor) || D.points.some((p) => p.floor === f.floor)
+    || (D.site.register.cameras || []).some((c) => c.floor === f.floor);
+  const floors = [...D.site.register.floors].sort((a, b) => a.floor - b.floor).filter((f) => (sel === 'all' ? used(f) : String(f.floor) === sel));
   $('doc').innerHTML = floors.map((f) => floorPages(f, opts)).join('') + (opts.log ? changeLogPage() : '');
   $('doc').querySelectorAll('.plan img').forEach(fixLightPlan);
 }

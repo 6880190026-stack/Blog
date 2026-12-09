@@ -6,7 +6,7 @@
   <out>/<office>-F<n>.png        ภาพผังแต่ละชั้น (ตัดกรอบชื่อเรื่องออก) → ผังอาคาร 3 มิติ › ผังรายชั้น
 
 รูปแบบที่อ่านได้
-  - หน้าผัง: มีป้ายโซน 1A1..1B4 และเลขจุดตัวใหญ่ 1, 2, 3 …
+  - หน้าผัง: มีป้ายโซน 1A1..1B4 และเลขจุด 1, 2, 3 … (ขนาดตัวอักษรเท่ากันทั้งหน้า)
   - หน้าตาราง: รายการ "<ลำดับ>) <ประเภท>.<ปีเดือน>-<เลข>/<IP หรือ ->/<โซน>-<จุด>" เช่น C.6302-0310/10.169.11.41/1A2-1
   - ท้ายผัง: "สถานที่ : <อาคาร> / ชั้น N", "หน่วยงาน : ...", "รหัสหน่วยงาน : ..."
 
@@ -32,6 +32,7 @@ TYPE_NAMES = {
     'SR': 'เครื่องอ่านบัตรสมาร์ทการ์ด', 'HC': 'เครื่องสแกนบาร์โค้ด', 'PL': 'เครื่องพิมพ์เลเซอร์', 'PC': 'เครื่องพิมพ์สี',
     'DP': 'เครื่องพิมพ์ดอทเมตริกซ์', 'PB': 'เครื่องพิมพ์สมุดคู่ฝาก', 'PT': 'เครื่องพิมพ์บาร์โค้ด', 'PO': 'พล็อตเตอร์', 'SC': 'สแกนเนอร์',
     'COPY': 'เครื่องถ่ายเอกสาร', 'PJ': 'โปรเจคเตอร์', 'SB': 'Smart Board', 'U': 'UPS',
+    'AP': 'Access Point', 'FW': 'Firewall', 'CAM': 'กล้อง', 'CCTV': 'กล้อง CCTV', 'NVR': 'NVR / DVR', 'TV': 'โทรทัศน์',
 }
 # อุปกรณ์ที่ติดตั้งกับคอมพิวเตอร์ในจุดเดียวกัน
 ATTACHED = {'M', 'ML', 'SSD', 'RAM', 'U'}
@@ -100,25 +101,58 @@ def main():
     office_name = names[0] if names else building
     orgs = list(zip(codes, names)) if codes and len(codes) == len(names) else ([(f'{office}-ORG', office_name)])
 
-    floors = {}          # floor → {'page', 'crop', 'zones', 'points'}
+    plan_pages = []      # [{'page', 'floor', 'crop', 'zones', 'points'}]
     entries = []
     for n, w, h, words in pages:
         fm = re.search(r'สถานที่\s*:[^\n]*?ชั้น\s*(\d+)', texts[n])
         floor = int(fm.group(1)) if fm else None
         found = [(m.groups(), n) for m in ENTRY.finditer(texts[n])]
         zones = [(t, x0, y0, x1, y1) for t, x0, y0, x1, y1 in words if ZONE.match(t)]
+        # กรอบชื่อเรื่องเริ่มที่คำว่า "สถานที่" ตัดส่วนนั้นออก
+        title_y = min([y0 for t, x0, y0, x1, y1 in words if t.startswith('สถานที่')] or [h * 0.78])
+        crop = (12.0, 12.0, w - 12.0, title_y - 8.0)
+        plan_nums = [t for t, x0, y0, x1, y1 in words if re.fullmatch(r'\d{1,3}', t) and (y1 - y0) >= 10.5 and crop[1] <= y0 <= crop[3]]
         if found:
             entries.extend(found)
-        elif zones and floor is not None:
-            # กรอบชื่อเรื่องเริ่มที่คำว่า "สถานที่" ตัดส่วนนั้นออก
-            title_y = min([y0 for t, x0, y0, x1, y1 in words if t.startswith('สถานที่')] or [h * 0.78])
-            crop = (12.0, 12.0, w - 12.0, title_y - 8.0)
-            big = [(int(t), (x0 + x1) / 2, (y0 + y1) / 2) for t, x0, y0, x1, y1 in words
-                   if re.fullmatch(r'\d{1,3}', t) and (y1 - y0) >= 15 and crop[1] <= y0 <= crop[3]]
-            floors[floor] = {'page': n, 'crop': crop, 'zones': zones, 'points': big}
+        elif (zones or plan_nums) and floor is not None:
+            # เลขจุดเป็นตัวเลขขนาดเดียวกันทั้งหน้า ขนาดต่างกันในแต่ละแบบ (11–47 pt) → ใช้ขนาดที่พบบ่อยที่สุดของหน้านั้น
+            nums = [(t, x0, y0, x1, y1) for t, x0, y0, x1, y1 in words
+                    if re.fullmatch(r'\d{1,3}', t) and (y1 - y0) >= 10.5 and crop[1] <= y0 <= crop[3]]
+            mode = Counter(round(y1 - y0) for _, _, y0, _, y1 in nums).most_common(1)
+            size = mode[0][0] if mode else 15
+            big = [(int(t), (x0 + x1) / 2, (y0 + y1) / 2) for t, x0, y0, x1, y1 in nums if (y1 - y0) >= size * 0.85]
+            plan_pages.append({'page': n, 'floor': floor, 'crop': crop, 'zones': zones, 'points': big})
 
     if not entries:
         sys.exit('ไม่พบรายการครุภัณฑ์ในรูปแบบ <ประเภท>.<เลข>/<IP>/<โซน>-<จุด>')
+
+    # ผังหนึ่งหน้า = หนึ่งชั้นในผัง 3 มิติ ถ้าชั้นเดียวกันมีหลายหน้า (คนละส่วนของอาคาร) หน้าถัดไปแสดงเป็นชั้นใหม่ต่อจากชั้นสูงสุด
+    floors, notes = {}, []
+    top = max([p['floor'] for p in plan_pages] or [0])
+    for p in plan_pages:
+        f = p['floor']
+        if f in floors:
+            top += 1
+            notes.append(f'ผังชั้น {f} หน้า {p["page"]} (โซน {", ".join(sorted({z[0] for z in p["zones"]})[:6])}) เป็นอีกส่วนของชั้นเดียวกัน แสดงเป็นชั้น {top}')
+            f = top
+        floors[f] = p
+    # โซน → ชั้นที่แสดง (ใช้ป้ายโซนบนหน้าผัง เพราะบางแบบใช้ 1A1 บนผังที่หัวกระดาษเป็นชั้น 4)
+    zone_floor = {}
+    for f, p in floors.items():
+        for z in {z[0] for z in p['zones']}:
+            zone_floor.setdefault(z, f)
+    prefix_floor = {}
+    for z, f in zone_floor.items():
+        prefix_floor.setdefault(int(ZONE.match(z).group(1)), set()).add(f)
+
+    def display_floor(zone):
+        if zone in zone_floor:
+            return zone_floor[zone]
+        cand = prefix_floor.get(int(ZONE.match(zone).group(1)))
+        if cand and len(cand) == 1:
+            return next(iter(cand))
+        n = int(ZONE.match(zone).group(1))
+        return n if n in floors else (next(iter(floors)) if len(floors) == 1 else n)
 
     # ภาพผังรายชั้น
     scale = a.dpi / 72.0
@@ -132,17 +166,24 @@ def main():
         floor_dims[f] = (a.width_m, round(a.width_m * (y1 - y0) / (x1 - x0), 1))
         transparent_plan(base + '.png')
 
-    def pos(floor, num):
+    def pos(floor, num, zone):
+        """(x, y, ประมาณ?) ตำแหน่งจากเลขจุด ถ้าไม่พบเลขจุดใช้ตำแหน่งป้ายโซนแทน (ประมาณ)"""
         info = floors.get(floor)
         if not info:
             return None
-        hits = [p for p in info['points'] if p[0] == num]
-        if len(hits) != 1:
-            return None
         x0, y0, x1, y1 = info['crop']
         wm, dm = floor_dims[floor]
-        _, cx, cy = hits[0]
-        return round((cx - x0) / (x1 - x0) * wm, 2), round((cy - y0) / (y1 - y0) * dm, 2)
+        hits = [p for p in info['points'] if p[0] == num]
+        if len(hits) == 1:
+            _, cx, cy = hits[0]
+            approx = False
+        else:
+            zl = [z for z in info['zones'] if z[0] == zone]
+            if len(zl) != 1:
+                return None
+            _, a, b, c, d = zl[0]
+            cx, cy, approx = (a + c) / 2, (b + d) / 2, True
+        return round((cx - x0) / (x1 - x0) * wm, 2), round((cy - y0) / (y1 - y0) * dm, 2), approx
 
     # สถานที่: สำนักงาน › อาคาร › ชั้น › โซน
     site_code = f'{office}'
@@ -160,18 +201,23 @@ def main():
     for (typ, num, ip, zone, pt), _ in entries:
         by_point[(zone, int(pt))].append(f'{typ}.{num}')
     rows, warnings, seen = [], [], set()
+    approx_n = [0]
     for (typ, num, ip, zone, pt), page in entries:
         tag = f'{typ}.{num}'
         if tag in seen:
             warnings.append(f'รหัสซ้ำ {tag} (หน้า {page}) ข้าม')
             continue
         seen.add(tag)
-        floor = int(ZONE.match(zone).group(1))
-        p = pos(floor, int(pt))
+        floor = display_floor(zone)
+        p = pos(floor, int(pt), zone)
         if p is None:
             warnings.append(f'{tag}: ไม่พบเลขจุด {pt} บนผังชั้น {floor} — ไม่ใส่ตำแหน่ง')
+        elif p[2]:
+            approx_n[0] += 1
         host = next((t for t in by_point[(zone, int(pt))] if t.startswith('C.') or t.startswith('NB.') or t.startswith('AIO.')), None)
         desc = f'ติดตั้งร่วมกับ {host}' if typ in ATTACHED and host and host != tag else ''
+        if p and p[2]:
+            desc = (desc + ' · ' if desc else '') + 'ตำแหน่งบนผังโดยประมาณ (ไม่พบเลขจุด วางที่ป้ายโซน)'
         rows.append({
             'asset_tag': tag, 'equipment_name': f'{TYPE_NAMES.get(typ, typ)} จุด {zone}-{pt}', 'type_code': typ, 'criticality': 'MEDIUM',
             'lifecycle_status': 'DEPLOYED', 'location_code': f'{office}-{zone}', 'owner_org_unit_code': orgs[0][0],
@@ -212,7 +258,9 @@ def main():
     for f, (wm, dm) in sorted(floor_dims.items()):
         print(f'ชั้น {f}: ผัง {office}-F{f}.png ขนาดที่ใช้คำนวณ {wm} × {dm} m · เลขจุดบนผัง {len(floors[f]["points"])}')
     print(f'ไฟล์นำเข้า: {out}')
-    for w in warnings:
+    if approx_n[0]:
+        warnings.insert(0, f'{approx_n[0]} รายการไม่พบเลขจุดบนผัง วางไว้ที่ป้ายโซนแทน (ตำแหน่งโดยประมาณ ปรับได้ด้วยคำขอย้ายตำแหน่ง)')
+    for w in notes + warnings:
         print('คำเตือน:', w)
 
 

@@ -8,6 +8,10 @@
 //       อ่าน <prefix>/register.xlsx และ <prefix>/F<n>.png จากถังเก็บข้อมูล (ผลจาก scripts/treasury_plan_import.py)
 //       สร้างอาคารในผัง 3 มิติ (ถ้ายังไม่มี) อัปโหลดผังทุกชั้น แล้วนำเข้าทะเบียนครุภัณฑ์ ทำซ้ำได้
 //       ใช้บัญชีจาก CLI_USERNAME + NEW_ADMIN_PASSWORD
+//
+//   node src/cli.js import-batch <prefix ในถัง> [--only KKN,CMI]
+//       อ่าน <prefix>/manifest.json (ผลจาก scripts/treasury_region_split.py) แล้วนำเข้าทุกอาคารตามรายการ
+//       แต่ละอาคารอยู่ที่ <prefix>/<dir>/register.xlsx, F<n>.png อาคารที่ผิดพลาดจะข้ามไปทำอาคารถัดไป และสรุปตอนจบ
 import { pool, migrate, q } from './db.js';
 import { store } from './storage.js';
 import { hashPassword, checkPasswordPolicy } from './auth.js';
@@ -41,6 +45,33 @@ async function importPlan(prefix) {
   const site = flag('site'); const provName = flag('province'); const name = flag('name', site);
   const floors = Number(flag('floors', '1')); const width = Number(flag('width', '40')); const depth = Number(flag('depth', '24'));
   if (!prefix || !site || !provName) return die('ต้องระบุ <prefix> --site --province');
+  const api = await session();
+  try { await importOne(api, prefix, { site, provName, name, floors, width, depth }); } finally { api.close(); }
+}
+
+async function importBatch(prefix) {
+  if (!prefix) return die('ต้องระบุ <prefix>');
+  const only = new Set(flag('only').split(',').map((x) => x.trim().toUpperCase()).filter(Boolean));
+  const m = await store.get(`${prefix}/manifest.json`);
+  const list = JSON.parse((await readAll(m.stream)).toString('utf8')).filter((b) => !only.size || only.has(String(b.code).toUpperCase()));
+  console.log(`นำเข้า ${list.length} อาคาร`);
+  const api = await session();
+  const failed = [];
+  try {
+    for (const [i, b] of list.entries()) {
+      console.log(`\n[${i + 1}/${list.length}] ${b.code} · ${b.province} · ${b.name}`);
+      try {
+        await importOne(api, `${prefix}/${b.dir}`, { site: b.code, provName: b.province, name: b.name, floors: b.floors, width: b.width, depth: b.depth });
+      } catch (e) { failed.push(b.code); console.error(`  ผิดพลาด: ${e.message.slice(0, 1500)}`); }
+    }
+  } finally { api.close(); }
+  console.log(`\nเสร็จ ${list.length - failed.length}/${list.length} อาคาร${failed.length ? ` · ไม่สำเร็จ: ${failed.join(', ')}` : ''}`);
+  if (failed.length) process.exitCode = 1;
+  else await store.del(`${prefix}/manifest.json`).catch(() => {});
+}
+
+/** เปิดแอปในโปรเซสนี้แล้วเข้าสู่ระบบ เรียก API ผ่าน localhost */
+async function session() {
   const server = createApp().listen(0);
   await new Promise((r) => server.once('listening', r));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -57,8 +88,12 @@ async function importPlan(prefix) {
     if (!res.ok) throw new Error(`${method} ${path} → ${res.status} ${JSON.stringify(j).slice(0, 2000)}`);
     return j;
   };
-  try {
-    await call('POST', '/api/auth/login', { username: process.env.CLI_USERNAME, password: process.env.NEW_ADMIN_PASSWORD });
+  await call('POST', '/api/auth/login', { username: process.env.CLI_USERNAME, password: process.env.NEW_ADMIN_PASSWORD });
+  return { call, close: () => server.close() };
+}
+
+async function importOne({ call }, prefix, { site, provName, name, floors, width, depth }) {
+  {
     const provs = await call('GET', '/api/provinces');
     const prov = provs.find((p) => p.name === provName);
     if (!prov) throw new Error(`ไม่พบจังหวัด ${provName}`);
@@ -83,8 +118,6 @@ async function importPlan(prefix) {
     console.log(`นำเข้าครุภัณฑ์: ใหม่ ${r.created} · ปรับปรุง ${r.updated} · ไม่เปลี่ยน ${r.unchanged} · หน่วยงานใหม่ ${r.createdOrgs} · สถานที่ใหม่ ${r.createdLocs}`);
     for (const f of ['register.xlsx', ...Array.from({ length: floors }, (_, i) => `F${i + 1}.png`)]) await store.del(`${prefix}/${f}`).catch(() => {});
     console.log('ลบไฟล์นำเข้าชั่วคราวในถังแล้ว');
-  } finally {
-    server.close();
   }
 }
 
@@ -92,7 +125,8 @@ try {
   await migrate();
   if (cmd === 'create-admin') await createAdmin(rest[0], rest[1]);
   else if (cmd === 'import-plan') await importPlan(rest[0]);
-  else die('คำสั่งที่มี: create-admin, import-plan');
+  else if (cmd === 'import-batch') await importBatch(rest[0]);
+  else die('คำสั่งที่มี: create-admin, import-plan, import-batch');
 } catch (e) {
   die(e.message);
 } finally {
