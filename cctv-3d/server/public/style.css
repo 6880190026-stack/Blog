@@ -527,3 +527,7 @@ i.sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block; mar
 .hero-art .art-solid { fill: var(--bg); }
 .missions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 @media (max-width: 900px) { .missions { grid-template-columns: 1fr; } }
+:root[data-theme="dark"] .dangerzone { background: #3a1414; border-color: #b45454; }
+:root[data-theme="dark"] .dangerzone .note, :root[data-theme="dark"] .dangerzone label { color: #fde2e2; }
+:root[data-theme="dark"] .dangerzone b { color: #fff; }
+.dangerzone input { padding: 8px 10px; border-radius: 6px; border: 1px solid var(--danger-line); background: var(--bg); color: var(--text); font: inherit; width: 100%; }

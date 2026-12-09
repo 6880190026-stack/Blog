@@ -5,6 +5,7 @@ import { OrbitControls } from '../vendor/three/addons/OrbitControls.js';
 import { mountAssets, route as assetRoute, isAssetRoute, openPlanImport } from './assets-ui.js';
 import { parseCablePath } from './register.js';
 import { typeColor, typeColorCss, TYPE_LABEL } from './type-colors.js';
+import { makeDeviceModel } from './device-models.js';
 
 // ------------------------------------------------------------------ ค่าคงที่
 const FLOOR_GAP = 11;               // ระยะห่างระหว่างชั้นในฉาก (หน่วยฉาก = เมตรตามแนวราบ)
@@ -254,42 +255,49 @@ function addRack(r) {
 }
 
 // จุดติดตั้งครุภัณฑ์: ครุภัณฑ์แต่ละชิ้นเป็นกล่องเล็กสีตามประเภท จัดเรียงรอบจุด
-const TYPE_SIZE = { C: [0.38, 0.85, 0.5], AIO: [0.6, 0.55, 0.15], NB: [0.55, 0.06, 0.4], M: [0.65, 0.45, 0.1], ML: [0.7, 0.45, 0.1],
-  U: [0.36, 0.45, 0.5], PL: [0.6, 0.35, 0.5], PC: [0.6, 0.4, 0.5], PB: [0.65, 0.3, 0.4], DP: [0.6, 0.3, 0.4], SC: [0.55, 0.15, 0.4],
-  SW: [0.8, 0.12, 0.4], SE: [0.6, 1.2, 0.8], SSD: [0.25, 0.06, 0.2], RAM: [0.3, 0.05, 0.12] };
+// ลำดับการจัดวางบนโต๊ะ: จอด้านหน้า คอมพิวเตอร์ถัดไป อุปกรณ์ต่อพ่วงด้านหลัง
+const DESK_ORDER = ['M', 'ML', 'AIO', 'NB', 'TB', 'C', 'SE', 'PL', 'PC', 'PB', 'DP', 'PT', 'SC', 'SR', 'HC', 'SW', 'H', 'R', 'MO', 'ME', 'U', 'SSD', 'RAM'];
 function addAssetPoint(p) {
   const g = floorGroups[p.floor];
   if (!g || !state.showAssets) return;
-  const items = p.items.filter((i) => !state.hiddenTypes.has(i.typeCode));
+  const rank = (t) => { const i = DESK_ORDER.indexOf(t); return i < 0 ? 99 : i; };
+  const items = p.items.filter((i) => !state.hiddenTypes.has(i.typeCode)).sort((a, b) => rank(a.typeCode) - rank(b.typeCode));
   if (!items.length) return;
   const cols = Math.ceil(Math.sqrt(items.length));
-  const gap = 0.75;
+  const rows = Math.ceil(items.length / cols);
+  const gap = 1.15;
+  const glow = blueprintOn() && !isLight() ? 0.3 : 0.1;
   let top = 0;
+  const center = toScene(p.floor, p.x, p.y, 0.05);
+  // แผ่นพื้นจุดติดตั้ง (เหมือนโต๊ะทำงานในผัง)
+  const pad = new THREE.Mesh(new THREE.BoxGeometry(cols * gap + 0.2, 0.04, rows * gap + 0.2),
+    new THREE.MeshStandardMaterial({ color: isLight() ? 0xdbe5f5 : 0x16305c, transparent: true, opacity: 0.85, roughness: 0.9 }));
+  pad.position.set(center.x, center.y, center.z);
+  pad.userData = { kind: 'point', id: p.key };
+  g.add(pad);
+  pickables.push(pad);
+  pointObjs[p.key] = pad;
   items.forEach((it, k) => {
-    const [w, h, d] = TYPE_SIZE[it.typeCode] || [0.4, 0.4, 0.4];
     const col = k % cols, row = Math.floor(k / cols);
-    const dx = (col - (cols - 1) / 2) * gap, dz = (row - (Math.ceil(items.length / cols) - 1) / 2) * gap;
-    const color = typeColor(it.typeCode);
-    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d),
-      new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: blueprintOn() && !isLight() ? 0.35 : 0.12, roughness: 0.45 }));
-    const base = toScene(p.floor, p.x, p.y, h / 2 + 0.02);
-    m.position.set(base.x + dx, base.y, base.z + dz);
-    m.userData = { kind: 'point', id: p.key, item: it.equipmentId };
-    g.add(m);
-    pickables.push(m);
-    top = Math.max(top, h);
-    if (k === 0) pointObjs[p.key] = m;
+    const { group, height } = makeDeviceModel(it.typeCode, typeColor(it.typeCode), { glow });
+    group.position.set(center.x + (col - (cols - 1) / 2) * gap, center.y + 0.02, center.z + (row - (rows - 1) / 2) * gap);
+    group.traverse((o) => { if (o.isMesh) { o.userData = { kind: 'point', id: p.key, item: it.equipmentId }; pickables.push(o); } });
+    g.add(group);
+    top = Math.max(top, height);
   });
+  const cols0 = cols;
   // ฐานจุดติดตั้ง
-  const ring = new THREE.Mesh(new THREE.RingGeometry(cols * gap * 0.55 + 0.2, cols * gap * 0.55 + 0.35, 32),
+  const ring = new THREE.Mesh(new THREE.RingGeometry(cols0 * gap * 0.72 + 0.2, cols0 * gap * 0.72 + 0.32, 40),
     new THREE.MeshBasicMaterial({ color: isLight() ? 0x1d4ed8 : 0x7fdcff, transparent: true, opacity: 0.7, side: THREE.DoubleSide }));
   ring.rotation.x = -Math.PI / 2;
   ring.position.copy(toScene(p.floor, p.x, p.y, 0.03));
   g.add(ring);
   if (p.pointCode) {
     const lab = makeTextSprite(p.pointCode, isLight() ? '#1e3a8a' : '#bae6fd');
-    lab.scale.set(2.4, 0.9, 1);
-    lab.position.copy(toScene(p.floor, p.x, p.y, top + 0.7));
+    // ขนาดคงที่บนจอ ไม่ขยายตามการซูม จะได้ไม่บังอุปกรณ์
+    lab.material.sizeAttenuation = false;
+    lab.scale.set(0.075, 0.028, 1);
+    lab.position.copy(toScene(p.floor, p.x, p.y, top + 0.5));
     g.add(lab);
   }
 }
@@ -545,7 +553,7 @@ function select(kind, id, fly = false) {
     applyFloorFilter();
     renderFloorTabs();
   }
-  if (fly) flyTo(toScene(dev.floor, dev.x_m, dev.y_m), 30);
+  if (fly) flyTo(toScene(dev.floor, dev.x_m, dev.y_m), kind === 'point' ? 9 : 30);
   if (state.routing && state.routing !== id) stopRouting();
   applyFloorFilter();
   renderList();
