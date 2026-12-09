@@ -1,0 +1,6 @@
+# ไฟล์ที่ไม่ต้องอัปโหลดไป Cloud Build (อิมเมจติดตั้ง dependency เองด้วย npm ci)
+node_modules/
+test/
+data/
+.env
+*.log

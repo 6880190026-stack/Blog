@@ -1,0 +1,171 @@
+{
+ "floor_label": "ชั้น 1",
+ "has_device_symbols": true,
+ "items": [
+  {
+   "kind": "camera",
+   "label": "CCTV-1",
+   "point_no": 1,
+   "box_2d": [
+    473,
+    20,
+    527,
+    47
+   ],
+   "direction_hint_deg": 0
+  },
+  {
+   "kind": "camera",
+   "label": "CCTV-2",
+   "point_no": 2,
+   "box_2d": [
+    473,
+    187,
+    527,
+    213
+   ],
+   "direction_hint_deg": 180
+  },
+  {
+   "kind": "camera",
+   "label": "CCTV-3",
+   "point_no": 3,
+   "box_2d": [
+    423,
+    403,
+    477,
+    430
+   ],
+   "direction_hint_deg": 0
+  },
+  {
+   "kind": "camera",
+   "label": "CCTV-4",
+   "point_no": 4,
+   "box_2d": [
+    473,
+    520,
+    527,
+    547
+   ],
+   "direction_hint_deg": 180
+  },
+  {
+   "kind": "camera",
+   "label": "CCTV-5",
+   "point_no": 5,
+   "box_2d": [
+    473,
+    720,
+    527,
+    747
+   ],
+   "direction_hint_deg": 0
+  },
+  {
+   "kind": "camera",
+   "label": "CCTV-6",
+   "point_no": 6,
+   "box_2d": [
+    473,
+    953,
+    527,
+    980
+   ],
+   "direction_hint_deg": 180
+  },
+  {
+   "kind": "camera",
+   "label": "CCTV-7",
+   "point_no": 7,
+   "box_2d": [
+    40,
+    103,
+    93,
+    130
+   ],
+   "direction_hint_deg": 270
+  },
+  {
+   "kind": "camera",
+   "label": "CCTV-8",
+   "point_no": 8,
+   "box_2d": [
+    40,
+    353,
+    93,
+    380
+   ],
+   "direction_hint_deg": 270
+  },
+  {
+   "kind": "camera",
+   "label": "CCTV-9",
+   "point_no": 9,
+   "box_2d": [
+    907,
+    237,
+    960,
+    263
+   ],
+   "direction_hint_deg": 90
+  },
+  {
+   "kind": "camera",
+   "label": "CCTV-10",
+   "point_no": 10,
+   "box_2d": [
+    907,
+    537,
+    960,
+    563
+   ],
+   "direction_hint_deg": 90
+  },
+  {
+   "kind": "camera",
+   "label": "CCTV-11",
+   "point_no": 11,
+   "box_2d": [
+    240,
+    653,
+    293,
+    680
+   ],
+   "direction_hint_deg": -1
+  },
+  {
+   "kind": "rack",
+   "label": "Main Rack ชั้น 1",
+   "point_no": 0,
+   "box_2d": [
+    793,
+    813,
+    873,
+    853
+   ]
+  },
+  {
+   "kind": "rack",
+   "label": "Subnode ชั้น 1",
+   "point_no": 0,
+   "box_2d": [
+    793,
+    30,
+    873,
+    70
+   ]
+  },
+  {
+   "kind": "room",
+   "label": "ห้องประชุมใหญ่",
+   "point_no": 0,
+   "box_2d": [
+    0,
+    233,
+    433,
+    500
+   ]
+  }
+ ]
+}

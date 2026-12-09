@@ -1,0 +1,50 @@
+{
+  "description": "responseSchema สำหรับ Gemini อ่านผังอาคาร 1 ชั้น (ขั้น E2) — ใช้รูปแบบ OpenAPI subset ที่ Gemini API รับ วางในช่อง Structured output ของ AI Studio หรือส่งเป็น config.responseSchema",
+  "type": "OBJECT",
+  "properties": {
+    "floor_label": {
+      "type": "STRING",
+      "description": "ชื่อชั้นที่อ่านได้จากผัง เช่น 'ชั้น 1' หรือ 'F1' ถ้าไม่มีให้เป็นค่าว่าง"
+    },
+    "has_device_symbols": {
+      "type": "BOOLEAN",
+      "description": "true ถ้าผังมีสัญลักษณ์กล้องหรือตู้ Rack ให้เห็น false ถ้าเป็นผังสถาปัตย์เปล่า"
+    },
+    "items": {
+      "type": "ARRAY",
+      "items": {
+        "type": "OBJECT",
+        "properties": {
+          "kind": {
+            "type": "STRING",
+            "enum": ["camera", "rack", "room"],
+            "description": "camera = สัญลักษณ์กล้อง, rack = ตู้ Rack/Subnode, room = ชื่อห้อง"
+          },
+          "label": {
+            "type": "STRING",
+            "description": "ข้อความที่เขียนกำกับไว้ เช่น 'CCTV-17', 'Subnode 1', 'ห้องประชุม'"
+          },
+          "point_no": {
+            "type": "INTEGER",
+            "description": "เลขจุดของกล้องถ้ามี ไม่มีให้เป็น 0"
+          },
+          "box_2d": {
+            "type": "ARRAY",
+            "items": { "type": "INTEGER" },
+            "minItems": 4,
+            "maxItems": 4,
+            "description": "[ymin, xmin, ymax, xmax] ปรับเป็นสเกล 0–1000 ของภาพ"
+          },
+          "direction_hint_deg": {
+            "type": "INTEGER",
+            "description": "ทิศที่สัญลักษณ์กล้องชี้ 0 = ขวา, 90 = บน (ทวนเข็ม) ถ้าดูไม่ออกให้เป็น -1"
+          }
+        },
+        "required": ["kind", "label", "point_no", "box_2d"],
+        "propertyOrdering": ["kind", "label", "point_no", "box_2d", "direction_hint_deg"]
+      }
+    }
+  },
+  "required": ["floor_label", "has_device_symbols", "items"],
+  "propertyOrdering": ["floor_label", "has_device_symbols", "items"]
+}
