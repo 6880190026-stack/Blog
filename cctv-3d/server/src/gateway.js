@@ -29,7 +29,7 @@ async function call(site, path, body) {
   }
 }
 
-export const isSimulated = (site) => !site.gateway_url;
+export const isSimulated = (site) => !site.gateway_url && !site.agent_token_hash;
 
 /** คืน {mode, cameras:{name:'on'|'off'|'unk'}, switches:{}, nvrs:{}, assets:{ip:'on'|'off'|'unk'}}
  *  assetIps = IP ของครุภัณฑ์ในอาคาร (จากทะเบียนครุภัณฑ์) ตรวจพร้อมกันในรอบเดียว */

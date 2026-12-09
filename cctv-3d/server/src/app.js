@@ -10,7 +10,8 @@ import {
   checkPasswordPolicy, loginBlocked, loginFailed, loginOk, ROLES, hasPerm,
 } from './auth.js';
 import { createAssetRouter, applyAutomatedStatus } from './assets.js';
-import { createOpsRouter, recordPing, siteAssetDevices } from './ops.js';
+import { createOpsRouter, siteAssetDevices } from './ops.js';
+import { createAgentRouter, isAgent, pingViaAgent, commandViaAgent, processPingResult } from './agent.js';
 import { normalizeRegister, validateRegister, emptyRegister } from '../public/js/register.js';
 import { readRegisterXlsx, writeRegisterXlsx } from './excel.js';
 import * as gateway from './gateway.js';
@@ -54,7 +55,8 @@ async function saveRegister(client, siteId, data, source, userId, objectKey = nu
 
 const publicSite = (s) => ({
   id: s.id, code: s.code, name: s.name, address: s.address, province_id: s.province_id, province_name: s.province_name,
-  gateway_configured: !!s.gateway_url, gateway_url: s.gateway_url, has_gateway_token: !!s.gateway_token, created_at: s.created_at,
+  gateway_configured: !!s.gateway_url || !!s.agent_token_hash, gateway_url: s.gateway_url, has_gateway_token: !!s.gateway_token, created_at: s.created_at,
+  agent_configured: !!s.agent_token_hash, agent_seen_at: s.agent_seen_at ?? null, agent_info: s.agent_info ?? null, last_report_at: s.last_report_at ?? null,
 });
 
 function sniffImage(buf, name) {
@@ -371,26 +373,22 @@ export function createApp() {
     const reg = await currentRegister(site.id);
     // ครุภัณฑ์ที่มี IP ในอาคารนี้ ตรวจในรอบเดียวกับกล้อง
     const assetDevices = await siteAssetDevices(site.id).catch((e) => { console.error(e); return []; });
+    // Gateway แบบเชื่อมออก: ขอให้ตรวจทันทีแล้วรอผล (agent ส่งผลเข้าทะเบียนและประวัติดับเองแล้ว)
+    if (isAgent(site)) {
+      const rep0 = await pingViaAgent(site);
+      const off = Object.entries(rep0.cameras || {}).filter(([, s0]) => s0 === 'off').map(([n]) => n);
+      await audit(req, 'ping', { siteId: site.id, detail: { mode: 'agent', off: off.length, offline: off.slice(0, 100) } });
+      return res.json({ ...rep0, incidents: null, at: rep0.reported_at });
+    }
     let result;
     try { result = await gateway.ping(site, reg.data, [...new Set(assetDevices.map((a) => a.ip))]); }
     catch (e) { throw httpError(502, `RE-PING ไม่สำเร็จ: ${e.message}`); }
-    const off = Object.entries(result.cameras).filter(([, s]) => s === 'off').map(([n]) => n);
-    const on = Object.values(result.cameras).filter((s) => s === 'on').length;
+    const off = Object.entries(result.cameras).filter(([, s0]) => s0 === 'off').map(([n]) => n);
+    const on = Object.values(result.cameras).filter((s0) => s0 === 'on').length;
     // บันทึกผลตรวจประจำรอบ (ระยะ B ข้อ 3)
     await audit(req, 'ping', { siteId: site.id, detail: { mode: result.mode, on, off: off.length, offline: off.slice(0, 100) } });
-    // Hybrid monitoring: เฉพาะผลจาก Gateway จริง ส่งต่อให้ทะเบียนสินทรัพย์ตาม IP (โหมดจำลองไม่แตะทะเบียน)
-    let assetsUpdated = 0;
-    if (result.mode === 'gateway') {
-      const ipStatus = {};
-      const put = (list, key, map) => { for (const d of list || []) if (d.ip && map?.[d[key]]) ipStatus[d.ip] = { on: 'ONLINE', off: 'OFFLINE' }[map[d[key]]]; };
-      put(reg.data.cameras, 'camera_name', result.cameras);
-      put(reg.data.switches, 'switch_stk', result.switches);
-      put(reg.data.nvrs, 'nvr_code', result.nvrs);
-      for (const [ip, st0] of Object.entries(result.assets || {})) if (st0 !== 'unk') ipStatus[ip] = st0 === 'on' ? 'ONLINE' : 'OFFLINE';
-      assetsUpdated = await applyAutomatedStatus(ipStatus, { userId: req.user.id }).catch((e) => { console.error(e); return 0; });
-    }
-    // ประวัติอุปกรณ์ดับ (SLA): เปิดเหตุเมื่อ OFF ปิดเมื่อกลับมา ON
-    const incidents = await recordPing(site, reg.data, result, assetDevices).catch((e) => { console.error(e); return null; });
+    // Gateway จริงส่งผลเข้าทะเบียนครุภัณฑ์ (โหมดจำลองไม่แตะทะเบียน) และประวัติดับ (SLA)
+    const { assetsUpdated, incidents } = await processPingResult(site, reg.data, assetDevices, result, req.user.id);
     res.json({ ...result, assets_updated: assetsUpdated, incidents, at: new Date().toISOString() });
   });
 
@@ -403,7 +401,9 @@ export function createApp() {
     if (!cam) throw httpError(404, 'ไม่พบกล้องในทะเบียน');
     if (!cam.ip) throw httpError(400, 'กล้องนี้ยังไม่มี IP');
     try {
-      const out = await gateway.cameraCommand(site, cam, action, req.body || {});
+      const out = isAgent(site)
+        ? await commandViaAgent(site, cam.ip, action, { pan: req.body?.pan, tilt: req.body?.tilt, zoom: req.body?.zoom, preset: req.body?.preset }, req.user.id)
+        : await gateway.cameraCommand(site, cam, action, req.body || {});
       if (action !== 'ptz') await audit(req, `camera_${action}`, { siteId: site.id, target: cam.camera_name, detail: { ip: cam.ip, simulated: !!out.simulated } });
       res.json({ ok: true, simulated: !!out.simulated });
     } catch (e) {
@@ -467,6 +467,9 @@ export function createApp() {
     await audit(req, 'user_updated', { target: r.rows[0].username, detail: { ...b, password: b.password ? '***' : undefined } });
     res.json({ ok: true });
   });
+
+  // ---------------------------------------------------------------- Gateway แบบเชื่อมออก (agent)
+  app.use('/api', createAgentRouter({ getSite, currentRegister, audit, httpError, intParam }));
 
   // ---------------------------------------------------------------- SLA / แจ้งเตือน / บันทึกซ่อม / รายงาน
   app.use('/api', createOpsRouter({ getSite, currentRegister, audit, httpError, intParam }));

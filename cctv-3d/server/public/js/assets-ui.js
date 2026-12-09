@@ -1057,7 +1057,7 @@ async function reqDetail(id) {
 const UUID_RE = '[0-9a-fA-F-]{36}';
 /** คืน true ถ้าเป็นเส้นทางของโมดูลสินทรัพย์ */
 export function isAssetRoute(h) {
-  return h === '' || h === '#' || h === '#/' || /^#\/(equipment|locations|reference|audit|inventory)(\/|\?|$)/.test(h);
+  return h === '' || h === '#' || h === '#/' || /^#\/(equipment|locations|reference|audit|inventory|changes)(\/|\?|$)/.test(h);
 }
 export async function route(h, force = false) {
   void force;
@@ -1078,6 +1078,7 @@ export async function route(h, force = false) {
     else if (/^#\/inventory\/docs/.test(h)) await reqList(h);
     else if (/^#\/inventory/.test(h)) await inventoryPage(h);
     else if (/^#\/reference/.test(h)) await referencePage(h);
+    else if (/^#\/changes/.test(h)) await changesPage(h);
     else if (/^#\/audit/.test(h)) {
       if (!perm('audit.read') || H.me().province_ids) main('<div class="alert bad">Audit Log รวมดูได้เฉพาะ Central Admin และ Auditor ส่วนกลาง</div>');
       else await auditPage(h);
@@ -1094,6 +1095,7 @@ function renderNav() {
     ['eq', '#/equipment', '☰', 'ทะเบียนครุภัณฑ์'],
     ['loc', '#/locations', '⌂', 'สถานที่'],
     ['inv', '#/inventory', '▤', 'เบิก-ยืม-คืน'],
+    ['chg', '#/changes', '⇄', 'คำขอเปลี่ยนแปลง <span id="navChg" class="cnt" hidden></span>'],
     ['ref', '#/reference', '⚑', 'ข้อมูลอ้างอิง'],
     ['cctv', '#/cctv', '◈', 'ผังอาคาร 3 มิติ'],
     ...(perm('audit.read') && !me.province_ids ? [['audit', '#/audit', '✎', 'Audit Log']] : []),
@@ -1101,6 +1103,47 @@ function renderNav() {
   const later = ['Maintenance', 'Work Order', 'Notification'];
   $('sideNav').innerHTML = items.map(([k, href, ic, t]) => `<a data-nav="${k}" href="${href}"><span class="ic">${ic}</span>${t}</a>`).join('')
     + `<div class="soon">ระยะถัดไป<br>${later.map((x) => `<span>${x}</span>`).join('')}</div>`;
+  api('/change-requests?status=PENDING&limit=1').then((r) => { const b = $('navChg'); if (b) { b.textContent = r.meta.pending; b.hidden = !r.meta.pending; } }).catch(() => {});
+}
+
+// ------------------------------------------------------------------ คำขอเปลี่ยนแปลงจากหน้างาน (Central Admin อนุมัติ)
+const CHG_TH = { MOVE: 'ย้ายตำแหน่ง', REPLACE: 'เปลี่ยนเครื่อง', ADD: 'ติดตั้งเพิ่ม', REMOVE: 'ถอดออก' };
+const CHGST_TH = { PENDING: 'รออนุมัติ', APPROVED: 'อนุมัติแล้ว', REJECTED: 'ไม่อนุมัติ', CANCELLED: 'ยกเลิก' };
+const AFTER_TH = { IN_STOCK: 'เก็บเข้าคลัง', IN_MAINTENANCE: 'ส่งซ่อม', RETIRED: 'ปลดระวาง' };
+function chgDetail(c) {
+  const p = c.payload || {}, b = c.before || {};
+  const pos = (f, x, y, code) => `ชั้น ${esc(f)} (${esc(x)}, ${esc(y)} ม.)${code ? ` จุด ${esc(code)}` : ''}`;
+  if (c.changeType === 'MOVE') return `${esc(b.assetTag)}: ${b.posFloor != null ? pos(b.posFloor, b.posX, b.posY, b.pointCode) : '–'} → ${pos(p.posFloor, p.posX, p.posY, p.pointCode)}`;
+  if (c.changeType === 'ADD') return `${esc(p.equipment?.assetTag)} ${esc(p.equipment?.equipmentName)}${p.equipment?.ip ? ` · ${esc(p.equipment.ip)}` : ''} · ${pos(p.posFloor, p.posX, p.posY, p.pointCode)}`;
+  if (c.changeType === 'REPLACE') return `${esc(b.assetTag)} → ${esc(p.newEquipment?.assetTag)} ${esc(p.newEquipment?.equipmentName)} · เครื่องเดิม${AFTER_TH[p.oldStatus] || ''}`;
+  return `${esc(b.assetTag)} · ${AFTER_TH[p.targetStatus] || ''}`;
+}
+async function changesPage(h) {
+  setNav('chg');
+  const qs = parseHashQuery(h);
+  const status = qs.get('status') ?? 'PENDING';
+  const r = await api(`/change-requests?limit=300${status ? `&status=${status}` : ''}`);
+  const central = r.meta.canApprove;
+  main(`<div class="page-h"><h1>คำขอเปลี่ยนแปลงอุปกรณ์จากหน้างาน</h1></div>
+    <p class="note">ผู้ปฏิบัติงานแจ้งจากผังอาคาร 3 มิติ (คลิกจุดครุภัณฑ์ › ย้าย / เปลี่ยน / ถอด หรือ ＋ ติดตั้งเพิ่ม)
+      ${central ? 'อนุมัติแล้วระบบปรับทะเบียนครุภัณฑ์และตำแหน่งบนผัง 2D/3D ทันที และบันทึก Audit ทุกขั้นตอน' : 'รอ Central Admin อนุมัติ'}</p>
+    <div class="chips">${[['PENDING', `รออนุมัติ (${r.meta.pending})`], ['APPROVED', 'อนุมัติแล้ว'], ['REJECTED', 'ไม่อนุมัติ'], ['CANCELLED', 'ยกเลิก'], ['', 'ทั้งหมด']]
+      .map(([k, t]) => `<a class="chip ${k === status ? 'on' : ''}" href="#/changes?status=${k}">${t}</a>`).join('')}</div>
+    ${r.data.length ? `<div class="tablewrap"><table class="grid chg"><tr><th>เลขที่</th><th>อาคาร</th><th>ประเภท</th><th>รายละเอียด</th><th>ผู้แจ้ง</th><th>สถานะ</th><th></th></tr>
+    ${r.data.map((c) => `<tr><td class="mono">${esc(c.requestNo)}<div class="note">${fmtDT(c.requestedAt)}</div></td>
+      <td><a href="#/site/${esc(c.siteId)}">${esc(c.siteCode)}</a><div class="note">${esc(c.provinceName)}</div></td><td>${CHG_TH[c.changeType]}</td>
+      <td>${chgDetail(c)}${c.note ? `<div class="note">เหตุผล: ${esc(c.note)}</div>` : ''}${c.reviewNote ? `<div class="note">ผู้อนุมัติ: ${esc(c.reviewNote)}</div>` : ''}${c.result?.warning ? `<div class="note warn">${esc(c.result.warning)}</div>` : ''}</td>
+      <td>${esc(c.requestedByName)}</td><td><span class="chgst ${c.status}">${CHGST_TH[c.status]}</span>${c.reviewedByName ? `<div class="note">${esc(c.reviewedByName)} · ${fmtDT(c.reviewedAt)}</div>` : ''}</td>
+      <td class="acts">${c.status === 'PENDING' && central ? `<button class="primary" data-ok="${esc(c.requestId)}">อนุมัติ</button><button class="danger" data-no="${esc(c.requestId)}">ไม่อนุมัติ</button>` : ''}
+        ${c.status === 'PENDING' && (central || c.requestedBy === H.me().id) ? `<button data-cancel="${esc(c.requestId)}">ยกเลิก</button>` : ''}</td></tr>`).join('')}</table></div>`
+    : '<p class="note">ไม่มีรายการ</p>'}`);
+  const act = async (id, path, body, msg) => {
+    try { const x = await api(`/change-requests/${id}/${path}`, { method: 'POST', body }); flash(`${x.data.requestNo}: ${msg}`); route(location.hash, true); } catch (e) { flash(e.message, 'bad'); }
+  };
+  const box = $('assetMain');
+  box.querySelectorAll('[data-ok]').forEach((b) => { b.onclick = () => { const n = prompt('บันทึกการอนุมัติ (ไม่บังคับ)', ''); if (n !== null) act(b.dataset.ok, 'approve', { note: n }, 'อนุมัติแล้ว ทะเบียนและผังปรับแล้ว'); }; });
+  box.querySelectorAll('[data-no]').forEach((b) => { b.onclick = () => { const n = prompt('เหตุผลที่ไม่อนุมัติ', ''); if (n) act(b.dataset.no, 'reject', { note: n }, 'ไม่อนุมัติ'); }; });
+  box.querySelectorAll('[data-cancel]').forEach((b) => { b.onclick = () => { if (confirm('ยกเลิกคำขอนี้?')) act(b.dataset.cancel, 'cancel', {}, 'ยกเลิกแล้ว'); }; });
 }
 
 export function mountAssets(helpers) { H = helpers; }

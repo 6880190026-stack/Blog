@@ -46,6 +46,8 @@ const state = {
   showAssets: true,
   blueprint: true,                         // BLUEPRINT: ผังเส้นสีฟ้าบนพื้นน้ำเงินแบบพิมพ์เขียว
   hiddenTypes: new Set(),                  // ประเภทครุภัณฑ์ที่ซ่อนจากคำอธิบายสัญลักษณ์
+  changes: [],                             // คำขอเปลี่ยนแปลงจากหน้างานที่รออนุมัติของไซต์นี้
+  pick: null,                              // โหมดเลือกตำแหน่งบนผัง {floor, done(x,y)}
 };
 
 const $ = (id) => document.getElementById(id);
@@ -237,6 +239,7 @@ function buildScene() {
   for (const r of site.racks) addRack(r);
   for (const c of site.cameras) addCamera(c);
   for (const p of state.assetPoints) addAssetPoint(p);
+  for (const cr of state.changes) addChangeMarker(cr);
   rebuildCables();
   applyFloorFilter();
   refreshColors();
@@ -331,6 +334,46 @@ function addAssetPoint(p) {
     lab.position.copy(toScene(p.floor, p.x, p.y, top + 0.5));
     g.add(lab);
   }
+}
+
+/** ตำแหน่งที่คำขอเปลี่ยนแปลงอ้างถึง: ย้าย/ติดตั้งเพิ่ม = ตำแหน่งใหม่ เปลี่ยน/ถอด = ตำแหน่งปัจจุบัน */
+function changeTarget(cr) {
+  const p = cr.payload || {};
+  if ((cr.changeType === 'MOVE' || cr.changeType === 'ADD') && p.posFloor != null) return { floor: p.posFloor, x: p.posX, y: p.posY };
+  const e = cr.equipment;
+  return e && e.posFloor != null ? { floor: e.posFloor, x: e.posX, y: e.posY } : null;
+}
+/** เครื่องหมายคำขอรออนุมัติบนผัง (วงสีส้ม + เส้นประจากตำแหน่งเดิมเมื่อย้าย) */
+function addChangeMarker(cr) {
+  const t = changeTarget(cr);
+  const g = t && floorGroups[t.floor];
+  if (!g) return;
+  const col = 0xf59e0b;
+  const at = toScene(t.floor, t.x, t.y, 0.06);
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.9, 1.25, 36), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.9, side: THREE.DoubleSide }));
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.copy(at);
+  ring.userData = { kind: 'change', id: cr.requestId };
+  g.add(ring); pickables.push(ring); beaconObjs.push(ring);
+  if (cr.changeType === 'ADD' || cr.changeType === 'MOVE') {
+    const pin = new THREE.Mesh(new THREE.ConeGeometry(0.35, 1.1, 16), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.85 }));
+    pin.rotation.x = Math.PI;
+    pin.position.set(at.x, at.y + 0.6, at.z);
+    pin.userData = { kind: 'change', id: cr.requestId };
+    g.add(pin); pickables.push(pin);
+  }
+  const e = cr.equipment;
+  if (cr.changeType === 'MOVE' && e?.posFloor === t.floor) {
+    const from = toScene(t.floor, e.posX, e.posY, 0.08);
+    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([from, at]), new THREE.LineDashedMaterial({ color: col, dashSize: 0.5, gapSize: 0.3 }));
+    line.computeLineDistances();
+    g.add(line);
+  }
+  const lab = makeTextSprite(`${{ MOVE: 'ย้าย', ADD: 'เพิ่ม', REPLACE: 'เปลี่ยน', REMOVE: 'ถอด' }[cr.changeType]} รออนุมัติ`, '#f59e0b');
+  lab.material.sizeAttenuation = false;
+  lab.scale.set(0.075, 0.028, 1);
+  lab.position.set(at.x, at.y + 1.8, at.z);
+  g.add(lab);
 }
 
 /** คำอธิบายสีประเภทครุภัณฑ์ (คลิกเพื่อซ่อน/แสดงประเภทนั้น) */
@@ -938,11 +981,23 @@ function renderPointPanel(key) {
       ? `<div class="alert bad">ออฟไลน์ ${down.length} รายการ: ${down.map((i) => esc(i.assetTag)).join(', ')}${down.some((i) => i.downSince) ? ` · ดับตั้งแต่ ${fmtDateTime(down.find((i) => i.downSince).downSince)}` : ''}
           <div class="note">ระบุสาเหตุ/การแก้ไขได้ที่ปุ่ม "รายงาน" › ประวัติอุปกรณ์ดับ</div></div>` : ''; })()}
     <table class="grid"><tr><th>รหัสครุภัณฑ์</th><th>ประเภท</th><th>IP</th><th>สถานะการทำงาน</th><th>วงจรชีวิต</th></tr>
-    ${p.items.map((i) => { const st = assetStatus(i); return `<tr class="${isDown(st) ? 'open' : ''}"><td><a href="#/equipment/${esc(i.equipmentId)}">${esc(i.assetTag)}</a></td><td><i class="sw" style="background:${typeColorCss(i.typeCode)}"></i>${esc(i.typeName)}</td>
+    ${p.items.map((i) => { const st = assetStatus(i); return `<tr class="${isDown(st) ? 'open' : ''}"><td><a href="#/equipment/${esc(i.equipmentId)}">${esc(i.assetTag)}</a>${can('operator') ? `<div class="acts">${(() => {
+        const pend = state.changes.find((c) => c.equipment?.equipmentId === i.equipmentId);
+        return pend ? `<a href="#" data-chg="${esc(pend.requestId)}">⏳ ${esc(CHG_TH[pend.changeType])}รออนุมัติ</a>`
+          : `<button type="button" data-req="MOVE" data-eq="${esc(i.equipmentId)}" title="แจ้งย้ายตำแหน่ง">ย้าย</button><button type="button" data-req="REPLACE" data-eq="${esc(i.equipmentId)}" title="แจ้งเปลี่ยนเครื่องใหม่">เปลี่ยน</button><button type="button" data-req="REMOVE" data-eq="${esc(i.equipmentId)}" title="แจ้งถอดออก">ถอด</button>`;
+      })()}</div>` : ''}</td><td><i class="sw" style="background:${typeColorCss(i.typeCode)}"></i>${esc(i.typeName)}</td>
       <td>${esc(i.ip || '–')}</td><td><span class="opdot" style="background:#${(OP_COLOR[st] || OP_COLOR.UNKNOWN).toString(16).padStart(6, '0')}"></span>${esc(OP_TH[st] || st)}${i.downSince ? `<div class="note">ตั้งแต่ ${fmtDateTime(i.downSince)}</div>` : ''}</td>
       <td>${esc(LC[i.lifecycle] || i.lifecycle)}</td></tr>`; }).join('')}</table>
+    ${can('operator') ? `<p><button type="button" id="btnAddHere">＋ แจ้งติดตั้งเพิ่มที่จุดนี้</button></p>` : ''}
     <p class="note">${Object.keys(state.status.asset || {}).length ? 'สถานะจาก RE-PING ล่าสุด' : 'กด RE-PING เพื่อตรวจสถานะครุภัณฑ์ที่มี IP'} · อุปกรณ์ที่ไม่มี IP แสดงสถานะตามทะเบียนครุภัณฑ์</p>
-    <p class="note">ข้อมูลมาจากทะเบียนครุภัณฑ์ คลิกรหัสเพื่อดูรายละเอียด เปลี่ยนสถานะ หรือโอนย้าย</p>`;
+    <p class="note">ข้อมูลมาจากทะเบียนครุภัณฑ์ คลิกรหัสเพื่อดูรายละเอียด · ลงพื้นที่แล้วพบว่าอุปกรณ์เปลี่ยน ใช้ปุ่มแจ้งเปลี่ยนแปลงเพื่อส่งให้ Central Admin อนุมัติ</p>`;
+  const body = $('panelBody');
+  body.querySelectorAll('[data-req]').forEach((b) => b.addEventListener('click', () => {
+    const it = p.items.find((i) => i.equipmentId === b.dataset.eq);
+    requestChange(b.dataset.req, it, b.dataset.req === 'MOVE' ? { posFloor: p.floor, posX: p.x, posY: p.y } : {});
+  }));
+  body.querySelectorAll('[data-chg]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); openChanges(a.dataset.chg); }));
+  $('btnAddHere')?.addEventListener('click', () => requestChange('ADD', null, { posFloor: p.floor, posX: p.x, posY: p.y, pointCode: p.pointCode }));
 }
 
 function renderRackPanel(id) {
@@ -1009,6 +1064,7 @@ function pick(ev) {
   return ray.intersectObjects(vis, false)[0] || null;
 }
 canvasEl.addEventListener('pointerdown', (ev) => {
+  if (state.pick && ev.button === 0) { down = { x: ev.clientX, y: ev.clientY, hit: null, pick: true }; return; }
   if (state.edit && state.routing && ev.shiftKey && ev.button === 0) {
     const c = state.site.cameras.find((x) => x.camera_name === state.routing);
     pick(ev);
@@ -1081,6 +1137,26 @@ canvasEl.addEventListener('pointerup', (ev) => {
   }
   if (!down) return;
   const moved = Math.hypot(ev.clientX - down.x, ev.clientY - down.y) > 5;
+  if (down.pick && state.pick) {
+    // คลิก (ไม่ใช่ลากหมุนมุมมอง) บนพื้นชั้นที่เลือก = ตำแหน่งใหม่
+    if (!moved) {
+      pick(ev);
+      const p = new THREE.Vector3();
+      const f = floorOf(state.pick.floor);
+      if (f && ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -floorY(f.floor)), p)) {
+        const q = { x: p.x + f.width_m / 2, y: p.z + f.depth_m / 2 };
+        if (q.x >= 0 && q.y >= 0 && q.x <= f.width_m && q.y <= f.depth_m) { const done = state.pick.done; endPick(); done(round1(q.x), round1(q.y)); }
+        else log('คลิกให้อยู่ในขอบเขตผังของชั้นนี้', 'warn');
+      }
+    }
+    down = null;
+    return;
+  }
+  if (!moved && ev.button === 0 && down.hit?.object.userData.kind === 'change') {
+    const id = down.hit.object.userData.id;
+    down = null;
+    return openChange(id);
+  }
   if (!moved && ev.button === 0) {
     if (down.hit) select(down.hit.object.userData.kind, down.hit.object.userData.id);
   }
@@ -1378,6 +1454,13 @@ function openSettings() {
         <input type="password" id="setTok" autocomplete="off" placeholder="${m.has_gateway_token ? 'ตั้งไว้แล้ว — เว้นว่างเพื่อใช้ค่าเดิม' : 'ไม่บังคับ'}"></label>
       <p class="note">เซิร์ฟเวอร์เป็นผู้เรียก Gateway เอง เบราว์เซอร์ไม่เห็น Token และไม่ต้องเข้าถึงเครือข่ายกล้องโดยตรง รหัสผ่านกล้องเก็บไว้ที่ Gateway เท่านั้น
         ภาพสด (stream_url) เปิดจากเบราว์เซอร์โดยตรง ต้นทางของสตรีมต้องอยู่ใน STREAM_ORIGINS ของเซิร์ฟเวอร์</p>
+      ${can('admin') ? `<div class="agentbox"><b>Gateway แบบเชื่อมออก (แนะนำ)</b>
+        <p class="note">ติดตั้งโปรแกรม <code>gateway.mjs</code> บนเครื่องในเครือข่ายสำนักงาน แล้วใส่ Token ในไฟล์ gateway.env
+          Gateway จะเชื่อมออกมาหาระบบเอง ไม่ต้องเปิดพอร์ตหรือทำ VPN (เว้น URL ด้านบนว่างไว้)</p>
+        <div id="agentState" class="note">${agentStateText(m)}</div>
+        <div class="row"><button type="button" id="agentNew">${m.agent_configured ? 'สร้าง Token ใหม่' : 'สร้าง Token Gateway'}</button>
+          ${m.agent_configured ? '<button type="button" id="agentRevoke" class="danger">ยกเลิก Token</button>' : ''}</div>
+        <div id="agentToken"></div></div>` : ''}
       <label class="toggle"><input type="checkbox" id="setArchive"> เก็บไซต์นี้เข้าคลัง (ซ่อนจากรายการ ข้อมูลและไฟล์ยังอยู่)</label>
       ${isSuperAdmin() ? `<div class="dangerzone"><b>ลบไซต์ถาวร</b>
         <p class="note">ลบทะเบียนกล้องทุกเวอร์ชัน ผังทุกชั้น ประวัติดับ บันทึกซ่อม และไฟล์ของไซต์ในถังเก็บข้อมูล ย้อนกลับไม่ได้
@@ -1385,6 +1468,28 @@ function openSettings() {
         <input type="text" id="delConfirm" autocomplete="off" placeholder="${esc(m.code)}"></div>` : ''}
     </div>`, isSuperAdmin() ? [['save', 'บันทึก'], ['delete', 'ลบไซต์ถาวร']] : [['save', 'บันทึก']]);
   if (isSuperAdmin()) $('dialogMenu').querySelector('[value=delete]').className = 'danger';
+  $('agentNew')?.addEventListener('click', async () => {
+    if (m.agent_configured && !confirm('สร้าง Token ใหม่? Token เดิมจะใช้ไม่ได้ทันที')) return;
+    try {
+      const r = await api(`/sites/${m.id}/agent-token`, { method: 'POST' });
+      m.agent_configured = true; m.gateway_configured = true; m.agent_seen_at = null;
+      $('agentToken').innerHTML = `<p class="note"><b>คัดลอกบรรทัดนี้ไปไว้ในไฟล์ gateway.env</b> (แสดงครั้งเดียว ปิดหน้าต่างแล้วดูอีกไม่ได้)</p>
+        <textarea readonly rows="3" class="tokenbox">SERVER_URL=${esc(location.origin)}
+AGENT_TOKEN=${esc(r.token)}</textarea>`;
+      $('agentToken').querySelector('textarea').select();
+      $('agentState').textContent = agentStateText(m);
+      updateMode();
+    } catch (e) { alert(`สร้าง Token ไม่สำเร็จ: ${e.message}`); }
+  });
+  $('agentRevoke')?.addEventListener('click', async () => {
+    if (!confirm('ยกเลิก Token? Gateway ของไซต์นี้จะเชื่อมต่อไม่ได้จนกว่าจะสร้างใหม่')) return;
+    try {
+      await api(`/sites/${m.id}/agent-token`, { method: 'DELETE' });
+      m.agent_configured = false; m.gateway_configured = !!m.gateway_url;
+      $('agentState').textContent = agentStateText(m); $('agentRevoke').remove(); $('agentToken').textContent = '';
+      updateMode();
+    } catch (e) { alert(`ยกเลิกไม่สำเร็จ: ${e.message}`); }
+  });
   onDialogClose(async (v) => {
     if (v === 'delete') return deleteSite(m, $('delConfirm').value.trim());
     if (v !== 'save') return;
@@ -1455,10 +1560,18 @@ async function openArchived() {
   }));
 }
 
+function agentStateText(m) {
+  if (!m.agent_configured) return 'ยังไม่ได้สร้าง Token';
+  if (!m.agent_seen_at) return 'สร้าง Token แล้ว · ยังไม่เคยเชื่อมต่อ';
+  const ago = Math.round((Date.now() - new Date(m.agent_seen_at)) / 1000);
+  const when = ago < 90 ? `${ago} วินาทีที่แล้ว` : ago < 5400 ? `${Math.round(ago / 60)} นาทีที่แล้ว` : new Date(m.agent_seen_at).toLocaleString('th-TH');
+  const i = m.agent_info || {};
+  return `${ago < 120 ? '● ออนไลน์' : '○ ขาดการติดต่อ'} · ติดต่อล่าสุด ${when}${i.host ? ` · เครื่อง ${i.host}` : ''}${i.version ? ` · v${i.version}` : ''}`;
+}
 function updateMode() {
   const b = $('modeBadge');
   const live = state.meta?.gateway_configured;
-  b.textContent = live ? 'Gateway' : 'โหมดจำลอง';
+  b.textContent = live ? (state.meta.agent_configured && !state.meta.gateway_url ? 'Gateway (agent)' : 'Gateway') : 'โหมดจำลอง';
   b.className = 'mode' + (live ? ' live' : '');
   b.title = live ? 'RE-PING และคำสั่งกล้องส่งผ่าน Gateway ของไซต์' : 'ยังไม่ได้ตั้ง Gateway ผลเป็นการจำลอง';
 }
@@ -1687,6 +1800,8 @@ async function openSite(id, { keepView = false } = {}) {
   loadSite(d.register, keepView);
   fillZones(d.site);
   loadAssetPoints(id);
+  state.changes = [];
+  loadChanges(id);
   state.alerts = [];
   $('alertCount').textContent = '0';
   refreshAlerts();
@@ -1716,6 +1831,160 @@ function loadSite(site, keepView = false) {
   resize();
   setFloor(state.floorFilter);
 }
+
+// ------------------------------------------------------------------ คำขอเปลี่ยนแปลงจากหน้างาน → Central Admin อนุมัติ
+const CHG_TH = { MOVE: 'ย้ายตำแหน่ง', REPLACE: 'เปลี่ยนเครื่อง', ADD: 'ติดตั้งเพิ่ม', REMOVE: 'ถอดออก' };
+const CHG_ST = { PENDING: 'รออนุมัติ', APPROVED: 'อนุมัติแล้ว', REJECTED: 'ไม่อนุมัติ', CANCELLED: 'ยกเลิก' };
+const AFTER_TH = { IN_STOCK: 'เก็บเข้าคลัง', IN_MAINTENANCE: 'ส่งซ่อม', RETIRED: 'ปลดระวาง' };
+const isCentral = () => isSuperAdmin();
+let eqTypes = null;
+
+async function loadChanges(id) {
+  try {
+    const r = await api(`/v1/change-requests?siteId=${id}&status=PENDING`);
+    if (state.siteId !== id) return;
+    state.changes = r.data;
+  } catch { state.changes = []; }
+  const b = $('chgCount');
+  if (b) { b.textContent = state.changes.length; b.hidden = !state.changes.length; }
+  buildScene();
+}
+function startPick(floor, done) {
+  state.pick = { floor, done };
+  if (state.floorFilter !== floor) setFloor(floor);
+  let hint = $('pickHint');
+  if (!hint) { hint = document.createElement('div'); hint.id = 'pickHint'; hint.className = 'pickhint'; $('stage').appendChild(hint); }
+  hint.innerHTML = `📍 คลิกบนผังชั้น ${floor} เพื่อเลือกตำแหน่ง · ลากเพื่อหมุน/เลื่อนมุมมองได้ <button type="button">ยกเลิก (Esc)</button>`;
+  hint.querySelector('button').onclick = () => { const d = state.pick?.cancel; endPick(); d?.(); };
+  hint.hidden = false;
+  canvasEl.style.cursor = 'crosshair';
+}
+function endPick() {
+  state.pick = null;
+  if ($('pickHint')) $('pickHint').hidden = true;
+  canvasEl.style.cursor = '';
+}
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && state.pick) { const d = state.pick.cancel; endPick(); d?.(); } });
+
+/** ฟอร์มคำขอ: type = MOVE|REPLACE|ADD|REMOVE, item = ครุภัณฑ์ในจุด, d = ค่าที่กรอกค้างไว้ (กลับมาจากการเลือกตำแหน่ง) */
+async function requestChange(type, item = null, d = {}) {
+  if (type === 'ADD' && !eqTypes) { try { eqTypes = (await api('/v1/equipment-types')).data.filter((t) => t.isActive !== false); } catch { eqTypes = []; } }
+  const floors = state.site.floors.map((f) => f.floor).sort((a, b) => a - b);
+  const posFields = () => `<fieldset class="pos"><legend>ตำแหน่งใหม่บนผัง</legend>
+      <div class="row3"><label>ชั้น <select id="cFloor">${floors.map((f) => `<option ${Number(d.posFloor) === f ? 'selected' : ''}>${f}</option>`).join('')}</select></label>
+      <label>x (ม.) <input type="number" id="cX" step="0.1" min="0" value="${esc(d.posX ?? '')}"></label>
+      <label>y (ม.) <input type="number" id="cY" step="0.1" min="0" value="${esc(d.posY ?? '')}"></label></div>
+      <button type="button" id="cPick">📍 เลือกบนผัง</button>
+      <label>รหัสจุดติดตั้ง <input type="text" id="cCode" maxlength="40" value="${esc(d.pointCode ?? '')}" placeholder="${type === 'MOVE' ? 'เว้นว่าง = ใช้รหัสเดิมถ้าย้ายทั้งจุด' : 'เช่น 21'}"></label></fieldset>`;
+  const newEq = (pre) => `<label>รหัสครุภัณฑ์ (Asset Tag) * <input type="text" id="cTag" maxlength="50" required value="${esc(d.assetTag ?? '')}"></label>
+      <label>ชื่ออุปกรณ์ * <input type="text" id="cName" maxlength="255" required value="${esc(d.equipmentName ?? pre ?? '')}"></label>
+      ${type === 'ADD' ? `<label>ประเภท * <select id="cType">${(eqTypes || []).map((t) => `<option value="${esc(t.equipmentTypeId)}" ${d.equipmentTypeId === t.equipmentTypeId ? 'selected' : ''}>${esc(t.typeCode)} · ${esc(t.typeName)}</option>`).join('')}</select></label>` : ''}
+      <div class="row3"><label>Serial No. <input type="text" id="cSn" maxlength="100" value="${esc(d.serialNumber ?? '')}"></label>
+      <label>รุ่น <input type="text" id="cModel" maxlength="150" value="${esc(d.model ?? '')}"></label>
+      <label>IP <input type="text" id="cIp" maxlength="15" value="${esc(d.ip ?? '')}" placeholder="${type === 'REPLACE' ? 'ว่าง = ใช้ IP เดิม' : ''}"></label></div>`;
+  const head = item ? `<p class="note">${esc(item.assetTag)} · ${esc(item.name || '')} · ${esc(item.typeName || '')}${item.ip ? ` · ${esc(item.ip)}` : ''}</p>` : '';
+  const body = {
+    MOVE: posFields(),
+    ADD: newEq() + posFields(),
+    REPLACE: `<p class="note">เครื่องใหม่จะติดตั้งที่จุดเดิม</p>${newEq(item?.name)}
+      <label>เครื่องเดิม <select id="cOld">${Object.entries(AFTER_TH).map(([k, v]) => `<option value="${k}" ${d.oldStatus === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>`,
+    REMOVE: `<label>หลังถอดออก <select id="cOld">${Object.entries(AFTER_TH).map(([k, v]) => `<option value="${k}" ${d.targetStatus === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>`,
+  }[type];
+  showDialog(`<h2>แจ้ง${CHG_TH[type]} · ${esc(state.meta.code)}</h2>${head}<div class="form">${body}
+      <label>เหตุผล / รายละเอียดจากหน้างาน ${type === 'MOVE' ? '' : '*'}<textarea id="cNote" rows="2" maxlength="2000">${esc(d.note ?? '')}</textarea></label>
+      <p class="note">คำขอจะส่งให้ Central Admin อนุมัติ ทะเบียนและผังจะเปลี่ยนเมื่ออนุมัติแล้วเท่านั้น</p></div>`, [['send', 'ส่งคำขออนุมัติ']]);
+  const read = () => {
+    const v = (id) => $(id)?.value.trim() ?? '';
+    const x = { ...d, note: v('cNote') };
+    if ($('cFloor')) Object.assign(x, { posFloor: Number(v('cFloor')), posX: v('cX'), posY: v('cY'), pointCode: v('cCode') });
+    if ($('cTag')) Object.assign(x, { assetTag: v('cTag'), equipmentName: v('cName'), equipmentTypeId: v('cType') || undefined, serialNumber: v('cSn'), model: v('cModel'), ip: v('cIp') });
+    if (type === 'REPLACE') x.oldStatus = v('cOld');
+    if (type === 'REMOVE') x.targetStatus = v('cOld');
+    return x;
+  };
+  $('cPick')?.addEventListener('click', () => {
+    const x = read();
+    $('dialog').dataset.reopen = '1';
+    $('dialog').close();
+    startPick(x.posFloor, (px, py) => requestChange(type, item, { ...x, posX: px, posY: py }));
+    state.pick.cancel = () => requestChange(type, item, x);
+  });
+  onDialogClose(async (btn) => {
+    if (btn !== 'send') return;
+    const x = read();
+    const req = { siteId: state.siteId, changeType: type, note: x.note };
+    if (item) req.equipmentId = item.equipmentId;
+    if (type === 'MOVE' || type === 'ADD') Object.assign(req, { posFloor: x.posFloor, posX: x.posX, posY: x.posY, pointCode: x.pointCode || undefined });
+    const ne = { assetTag: x.assetTag, equipmentName: x.equipmentName, equipmentTypeId: x.equipmentTypeId, serialNumber: x.serialNumber, model: x.model, ip: x.ip };
+    if (type === 'ADD') req.equipment = ne;
+    if (type === 'REPLACE') Object.assign(req, { newEquipment: ne, oldStatus: x.oldStatus });
+    if (type === 'REMOVE') req.targetStatus = x.targetStatus;
+    try {
+      const r = await api('/v1/change-requests', { method: 'POST', body: req });
+      log(`ส่งคำขอ ${r.data.requestNo} (${CHG_TH[type]}) แล้ว รอ Central Admin อนุมัติ`, 'ok');
+      loadChanges(state.siteId);
+    } catch (e) {
+      alert(`ส่งคำขอไม่สำเร็จ: ${e.data?.error?.message || e.message}`);
+      requestChange(type, item, x);
+    }
+  });
+}
+
+function changeSummary(cr) {
+  const p = cr.payload || {};
+  const e = cr.equipment;
+  const pos = (f, x, y, c) => `ชั้น ${f} (${x}, ${y} ม.)${c ? ` จุด ${esc(c)}` : ''}`;
+  switch (cr.changeType) {
+    case 'MOVE': return `${esc(e?.assetTag)}: ${cr.before?.posFloor != null ? pos(cr.before.posFloor, cr.before.posX, cr.before.posY, cr.before.pointCode) : 'ไม่มีตำแหน่ง'} → ${pos(p.posFloor, p.posX, p.posY, p.pointCode)}`;
+    case 'ADD': return `${esc(p.equipment?.assetTag)} ${esc(p.equipment?.equipmentName)} ที่ ${pos(p.posFloor, p.posX, p.posY, p.pointCode)}`;
+    case 'REPLACE': return `${esc(e?.assetTag || cr.before?.assetTag)} → ${esc(p.newEquipment?.assetTag)} ${esc(p.newEquipment?.equipmentName)} (เครื่องเดิม: ${AFTER_TH[p.oldStatus] || ''})`;
+    case 'REMOVE': return `${esc(e?.assetTag || cr.before?.assetTag)} (${AFTER_TH[p.targetStatus] || ''})`;
+    default: return '';
+  }
+}
+/** รายการคำขอของไซต์นี้ (Central Admin อนุมัติ/ไม่อนุมัติได้ในหน้าต่างนี้) */
+async function openChanges(focusId = null) {
+  let rows = [];
+  try { rows = (await api(`/v1/change-requests?siteId=${state.siteId}&limit=100`)).data; } catch (e) { alert(e.message); return; }
+  const canReq = can('operator');
+  showDialog(`<h2>คำขอเปลี่ยนแปลงจากหน้างาน · ${esc(state.meta.code)}</h2>
+    <p class="note">ผู้ปฏิบัติงานแจ้งย้าย/เปลี่ยน/ติดตั้งเพิ่ม/ถอดอุปกรณ์จากจุดบนผัง (คลิกจุดครุภัณฑ์) แล้วส่งให้ Central Admin อนุมัติ
+      เมื่ออนุมัติ ทะเบียนครุภัณฑ์และผัง 2D/3D ปรับตามทันที พิมพ์ผังฉบับปรับปรุงได้ที่ปุ่ม "พิมพ์ผัง"</p>
+    ${canReq ? '<p><button type="button" id="cAdd">＋ แจ้งติดตั้งอุปกรณ์เพิ่ม</button></p>' : ''}
+    ${rows.length ? `<table class="grid chg"><tr><th>เลขที่</th><th>ประเภท</th><th>รายละเอียด</th><th>ผู้แจ้ง</th><th>สถานะ</th><th></th></tr>
+      ${rows.map((r) => `<tr class="${r.requestId === focusId ? 'focus' : ''}"><td>${esc(r.requestNo)}<div class="note">${fmtDate(r.requestedAt)}</div></td><td>${esc(CHG_TH[r.changeType])}</td>
+        <td>${changeSummary(r)}${r.note ? `<div class="note">${esc(r.note)}</div>` : ''}${r.reviewNote ? `<div class="note">ผู้อนุมัติ: ${esc(r.reviewNote)}</div>` : ''}${r.result?.warning ? `<div class="note warn">${esc(r.result.warning)}</div>` : ''}</td>
+        <td>${esc(r.requestedByName)}</td><td><span class="chgst ${r.status}">${CHG_ST[r.status]}</span>${r.reviewedByName ? `<div class="note">${esc(r.reviewedByName)}</div>` : ''}</td>
+        <td class="acts">${r.status === 'PENDING' ? `${changeTarget(r) ? `<button type="button" data-show="${esc(r.requestId)}">ดูบนผัง</button>` : ''}
+          ${isCentral() ? `<button type="button" class="primary" data-ok="${esc(r.requestId)}">อนุมัติ</button><button type="button" class="danger" data-no="${esc(r.requestId)}">ไม่อนุมัติ</button>` : ''}
+          ${r.requestedBy === state.me.id || isCentral() ? `<button type="button" data-cancel="${esc(r.requestId)}">ยกเลิก</button>` : ''}` : ''}</td></tr>`).join('')}</table>`
+    : '<p class="note">ยังไม่มีคำขอ</p>'}`);
+  const body = $('dialogBody');
+  $('cAdd')?.addEventListener('click', () => requestChange('ADD', null, { posFloor: state.floorFilter === 'all' ? state.site.floors[0].floor : state.floorFilter }));
+  const act = async (id, path, payload, msg) => {
+    try {
+      const r = await api(`/v1/change-requests/${id}/${path}`, { method: 'POST', body: payload });
+      log(`${r.data.requestNo}: ${msg}`, 'ok');
+      await Promise.all([loadAssetPoints(state.siteId), loadChanges(state.siteId)]);
+      openChanges(id);
+    } catch (e) { alert(`ไม่สำเร็จ: ${e.data?.error?.message || e.message}`); }
+  };
+  body.querySelectorAll('[data-ok]').forEach((b) => b.addEventListener('click', () => {
+    const note = prompt('บันทึกการอนุมัติ (ไม่บังคับ)', '');
+    if (note !== null) act(b.dataset.ok, 'approve', { note }, 'อนุมัติแล้ว ทะเบียนและผังปรับตามคำขอ');
+  }));
+  body.querySelectorAll('[data-no]').forEach((b) => b.addEventListener('click', () => {
+    const note = prompt('เหตุผลที่ไม่อนุมัติ', '');
+    if (note) act(b.dataset.no, 'reject', { note }, 'ไม่อนุมัติ');
+  }));
+  body.querySelectorAll('[data-cancel]').forEach((b) => b.addEventListener('click', () => { if (confirm('ยกเลิกคำขอนี้?')) act(b.dataset.cancel, 'cancel', {}, 'ยกเลิกแล้ว'); }));
+  body.querySelectorAll('[data-show]').forEach((b) => b.addEventListener('click', () => {
+    const t = changeTarget(rows.find((r) => r.requestId === b.dataset.show));
+    $('dialog').close();
+    if (t) { setFloor(t.floor); flyTo(toScene(t.floor, t.x, t.y), 18); }
+  }));
+}
+function openChange(id) { openChanges(id); }
 
 async function loadAssetPoints(id) {
   try { state.assetPoints = await api(`/sites/${id}/asset-points`); } catch { state.assetPoints = []; }
@@ -1773,6 +2042,8 @@ $('btnExport').onclick = () => exportExcel();
 $('btnPlans').onclick = openPlansDialog;
 $('btnDetect').onclick = openDetectDialog;
 $('btnSettings').onclick = openSettings;
+$('btnChanges').onclick = () => openChanges();
+$('btnPrint').onclick = () => window.open(`print.html?site=${state.siteId}`, '_blank', 'noopener');
 $('btnSave').onclick = saveRegister;
 $('btnHistory').onclick = () => openHistory();
 $('btnReports').onclick = () => openReports();
