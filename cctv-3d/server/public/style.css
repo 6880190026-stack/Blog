@@ -531,3 +531,5 @@ i.sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block; mar
 :root[data-theme="dark"] .dangerzone .note, :root[data-theme="dark"] .dangerzone label { color: #fde2e2; }
 :root[data-theme="dark"] .dangerzone b { color: #fff; }
 .dangerzone input { padding: 8px 10px; border-radius: 6px; border: 1px solid var(--danger-line); background: var(--bg); color: var(--text); font: inherit; width: 100%; }
+
+.opdot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: 0; box-shadow: 0 0 5px currentColor; }

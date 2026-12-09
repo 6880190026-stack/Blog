@@ -69,6 +69,7 @@ export function normalizeRegister(input) {
     reg.simulate = {
       offline_cameras: (input.simulate.offline_cameras || []).map(String).slice(0, 500),
       offline_switches: (input.simulate.offline_switches || []).map(String).slice(0, 500),
+      offline_ips: (input.simulate.offline_ips || []).map(String).slice(0, 2000),
     };
   }
   return reg;

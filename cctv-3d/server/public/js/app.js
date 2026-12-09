@@ -28,7 +28,7 @@ const state = {
   version: 0,                              // เวอร์ชันทะเบียนที่กำลังแก้ (ใช้กันบันทึกทับกัน)
   plans: {},                               // floor → {id, original_name, size_bytes, uploaded_at}
   site: null,                              // ทะเบียนอุปกรณ์ {floors, racks, switches, nvrs, cameras}
-  status: { cam: {}, sw: {}, nvr: {} },   // ค่า: 'on' | 'off' | 'unk'
+  status: { cam: {}, sw: {}, nvr: {}, asset: {} },   // ค่า: 'on' | 'off' | 'unk' (asset ใช้ IP เป็นคีย์)
   rebooting: new Set(),                    // กล้องที่สั่งรีบูตแล้ว รอ RE-PING ยืนยัน
   ptz: {},                                 // ค่า PTZ ชั่วคราวต่อกล้อง {pan, zoom}
   review: new Set(),                       // กล้องที่ตำแหน่งมาจาก Gemini รอคนยืนยัน (E3)
@@ -186,7 +186,7 @@ function disposeTree(obj) {
 function buildScene() {
   disposeTree(world);
   world.clear();
-  floorGroups = {}; camObjs = {}; rackObjs = {}; pointObjs = {}; pickables = [];
+  floorGroups = {}; camObjs = {}; rackObjs = {}; pointObjs = {}; pickables = []; beaconObjs = [];
   const site = state.site;
 
   for (const f of site.floors) {
@@ -255,6 +255,19 @@ function addRack(r) {
 }
 
 // จุดติดตั้งครุภัณฑ์: ครุภัณฑ์แต่ละชิ้นเป็นกล่องเล็กสีตามประเภท จัดเรียงรอบจุด
+// สถานะการทำงานของครุภัณฑ์: ผล RE-PING ล่าสุดตาม IP ก่อน ถ้าไม่มีใช้สถานะในทะเบียนครุภัณฑ์
+const OP_COLOR = { ONLINE: 0x22c55e, OFFLINE: 0xef4444, ERROR: 0xef4444, WARNING: 0xf59e0b, MAINTENANCE: 0x38bdf8, UNKNOWN: 0x94a3b8 };
+const OP_TH = { ONLINE: 'ออนไลน์', OFFLINE: 'ออฟไลน์', ERROR: 'ขัดข้อง', WARNING: 'คำเตือน', MAINTENANCE: 'ปิดซ่อมบำรุง', UNKNOWN: 'ไม่ทราบ' };
+function assetStatus(it) {
+  const st = it.ip ? state.status.asset?.[it.ip] : null;
+  if (st === 'on') return 'ONLINE';
+  if (st === 'off') return 'OFFLINE';
+  if (it.downSince) return 'OFFLINE';
+  return it.operational || 'UNKNOWN';
+}
+const isDown = (st) => st === 'OFFLINE' || st === 'ERROR';
+let beaconObjs = [];   // ไฟสถานะที่ต้องกะพริบ
+
 // ลำดับการจัดวางบนโต๊ะ: จอด้านหน้า คอมพิวเตอร์ถัดไป อุปกรณ์ต่อพ่วงด้านหลัง
 const DESK_ORDER = ['M', 'ML', 'AIO', 'NB', 'TB', 'C', 'SE', 'PL', 'PC', 'PB', 'DP', 'PT', 'SC', 'SR', 'HC', 'SW', 'H', 'R', 'MO', 'ME', 'U', 'SSD', 'RAM'];
 function addAssetPoint(p) {
@@ -271,7 +284,8 @@ function addAssetPoint(p) {
   const center = toScene(p.floor, p.x, p.y, 0.05);
   // แผ่นพื้นจุดติดตั้ง (เหมือนโต๊ะทำงานในผัง)
   const pad = new THREE.Mesh(new THREE.BoxGeometry(cols * gap + 0.2, 0.04, rows * gap + 0.2),
-    new THREE.MeshStandardMaterial({ color: isLight() ? 0xdbe5f5 : 0x16305c, transparent: true, opacity: 0.85, roughness: 0.9 }));
+    new THREE.MeshStandardMaterial({ color: items.some((i) => isDown(assetStatus(i))) ? (isLight() ? 0xfbd5d5 : 0x5c1616) : (isLight() ? 0xdbe5f5 : 0x16305c),
+      transparent: true, opacity: 0.85, roughness: 0.9 }));
   pad.position.set(center.x, center.y, center.z);
   pad.userData = { kind: 'point', id: p.key };
   g.add(pad);
@@ -281,6 +295,23 @@ function addAssetPoint(p) {
     const col = k % cols, row = Math.floor(k / cols);
     const { group, height } = makeDeviceModel(it.typeCode, typeColor(it.typeCode), { glow });
     group.position.set(center.x + (col - (cols - 1) / 2) * gap, center.y + 0.02, center.z + (row - (rows - 1) / 2) * gap);
+    // ไฟสถานะเหนืออุปกรณ์: เขียวออนไลน์ แดงกะพริบเมื่อดับ เหลืองคำเตือน เทาไม่ทราบ (อุปกรณ์ไม่มี IP แสดงเฉพาะเมื่อทะเบียนระบุสถานะ)
+    const st = assetStatus(it);
+    if (it.ip || st !== 'UNKNOWN') {
+      const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.09, 14, 10), new THREE.MeshBasicMaterial({ color: OP_COLOR[st] || OP_COLOR.UNKNOWN }));
+      beacon.position.set(group.position.x, group.position.y + height + 0.16, group.position.z);
+      beacon.userData = { kind: 'point', id: p.key, item: it.equipmentId };
+      g.add(beacon);
+      pickables.push(beacon);
+      if (isDown(st)) {
+        beaconObjs.push(beacon);
+        const halo = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.55, 28), new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.8, side: THREE.DoubleSide }));
+        halo.rotation.x = -Math.PI / 2;
+        halo.position.set(group.position.x, center.y + 0.045, group.position.z);
+        g.add(halo);
+        beaconObjs.push(halo);
+      }
+    }
     group.traverse((o) => { if (o.isMesh) { o.userData = { kind: 'point', id: p.key, item: it.equipmentId }; pickables.push(o); } });
     g.add(group);
     top = Math.max(top, height);
@@ -465,16 +496,23 @@ async function rePing() {
   try {
     const site = state.site;
     const r = await api(`/sites/${state.siteId}/ping`, { method: 'POST' });
-    state.status = { cam: r.cameras || {}, sw: r.switches || {}, nvr: r.nvrs || {} };
+    state.status = { cam: r.cameras || {}, sw: r.switches || {}, nvr: r.nvrs || {}, asset: r.assets || {} };
     state.rebooting.clear();
     state.lastPing = new Date(r.at || Date.now());
     $('lastPing').textContent = `RE-PING ล่าสุด ${fmtTime(state.lastPing)}${r.mode === 'simulated' ? ' (จำลอง)' : ''}`;
     const off = site.cameras.filter((c) => state.status.cam[c.camera_name] === 'off');
-    if (off.length === 0) log(`RE-PING: ทุกกล้อง ONLINE (${site.cameras.length} ตัว) — บันทึกผลตรวจประจำรอบแล้ว`, 'ok');
+    if (!site.cameras.length) { /* อาคารที่มีแต่ครุภัณฑ์ ไม่มีกล้อง */ }
+    else if (off.length === 0) log(`RE-PING: ทุกกล้อง ONLINE (${site.cameras.length} ตัว) — บันทึกผลตรวจประจำรอบแล้ว`, 'ok');
     else log(`RE-PING: OFF ${off.length} ตัว → ${off.map((c) => c.camera_name).join(', ')} — เข้าระยะ C`, 'bad');
     if (r.incidents?.opened || r.incidents?.resolved) log(`ประวัติดับ: เปิดเหตุใหม่ ${r.incidents.opened} · ปิดเหตุ ${r.incidents.resolved}`, 'warn');
     refreshColors();
     refreshAlerts();
+    const nAsset = Object.keys(r.assets || {}).length;
+    if (nAsset) {
+      const offA = Object.values(r.assets).filter((x) => x === 'off').length;
+      log(`ครุภัณฑ์บนผัง: ตรวจ ${nAsset} IP · ออฟไลน์ ${offA}${r.mode === 'simulated' ? ' (จำลอง)' : ''}`, offA ? 'bad' : 'ok');
+      loadAssetPoints(state.siteId);
+    }
   } catch (e) {
     log(e.message, 'bad');
   } finally {
@@ -524,7 +562,8 @@ function renderList() {
     for (const p of pts) {
       const sel = state.selected?.kind === 'point' && state.selected.id === p.key ? ' sel' : '';
       const sw = [...new Set(p.items.map((i) => i.typeCode))].slice(0, 5).map((t) => `<i style="background:${typeColorCss(t)}"></i>`).join('');
-      html.push(`<div class="item${sel}" data-kind="point" data-id="${esc(p.key)}"><span class="ptsw">${sw}</span><span class="n">จุด ${esc(p.pointCode)} · ${p.items.length} ชิ้น</span><span class="ip">${esc(p.items.find((i) => i.typeCode === 'C')?.ip || p.items[0]?.ip || '')}</span></div>`);
+      const downN = p.items.filter((i) => isDown(assetStatus(i))).length;
+      html.push(`<div class="item${sel}" data-kind="point" data-id="${esc(p.key)}"><span class="ptsw">${sw}</span><span class="n">จุด ${esc(p.pointCode)} · ${p.items.length} ชิ้น${downN ? ` <b style="color:var(--off)">· OFF ${downN}</b>` : ''}</span><span class="ip">${esc(p.items.find((i) => i.typeCode === 'C')?.ip || p.items[0]?.ip || '')}</span></div>`);
     }
     for (const c of cams) {
       const st = c._unregistered ? 'unreg' : camStatus(c.camera_name);
@@ -743,6 +782,11 @@ function openAlerts() {
     const a = list[Number(b.dataset.go)];
     $('dialog').close();
     if (a.type === 'long_outage') return select('camera', a.device, true);
+    if (a.type === 'asset_down') {
+      const pt = state.assetPoints.find((x) => x.items.some((i) => i.assetTag === a.device));
+      if (pt) { if (!state.showAssets) setViewMode('assets'); select('point', pt.key, true); }
+      return;
+    }
     const sw = state.site.switches.find((x) => x.switch_stk === a.device);
     if (sw?.rack_id) select('rack', sw.rack_id, true);
     else if (state.site.cameras.some((c) => c.camera_name === a.device)) select('camera', a.device, true);
@@ -890,9 +934,14 @@ function renderPointPanel(key) {
   const LC = { PLANNED: 'วางแผน', ORDERED: 'สั่งซื้อแล้ว', RECEIVED: 'รับมอบแล้ว', IN_STOCK: 'อยู่ในคลัง', DEPLOYED: 'ใช้งาน', IN_MAINTENANCE: 'ซ่อมบำรุง', TRANSFERRED: 'โอนย้าย', RETIRED: 'ปลดระวาง' };
   $('panelBody').innerHTML = `<h2>จุดติดตั้ง ${esc(p.pointCode || '')}</h2>
     <div class="note">ชั้น ${p.floor} · ${esc(p.locationName || '')} · ครุภัณฑ์ ${p.items.length} รายการ</div>
-    <table class="grid"><tr><th>รหัสครุภัณฑ์</th><th>ประเภท</th><th>IP</th><th>สถานะ</th></tr>
-    ${p.items.map((i) => `<tr><td><a href="#/equipment/${esc(i.equipmentId)}">${esc(i.assetTag)}</a></td><td><i class="sw" style="background:${typeColorCss(i.typeCode)}"></i>${esc(i.typeName)}</td>
-      <td>${esc(i.ip || '–')}</td><td>${esc(LC[i.lifecycle] || i.lifecycle)}</td></tr>`).join('')}</table>
+    ${(() => { const down = p.items.filter((i) => isDown(assetStatus(i))); return down.length
+      ? `<div class="alert bad">ออฟไลน์ ${down.length} รายการ: ${down.map((i) => esc(i.assetTag)).join(', ')}${down.some((i) => i.downSince) ? ` · ดับตั้งแต่ ${fmtDateTime(down.find((i) => i.downSince).downSince)}` : ''}
+          <div class="note">ระบุสาเหตุ/การแก้ไขได้ที่ปุ่ม "รายงาน" › ประวัติอุปกรณ์ดับ</div></div>` : ''; })()}
+    <table class="grid"><tr><th>รหัสครุภัณฑ์</th><th>ประเภท</th><th>IP</th><th>สถานะการทำงาน</th><th>วงจรชีวิต</th></tr>
+    ${p.items.map((i) => { const st = assetStatus(i); return `<tr class="${isDown(st) ? 'open' : ''}"><td><a href="#/equipment/${esc(i.equipmentId)}">${esc(i.assetTag)}</a></td><td><i class="sw" style="background:${typeColorCss(i.typeCode)}"></i>${esc(i.typeName)}</td>
+      <td>${esc(i.ip || '–')}</td><td><span class="opdot" style="background:#${(OP_COLOR[st] || OP_COLOR.UNKNOWN).toString(16).padStart(6, '0')}"></span>${esc(OP_TH[st] || st)}${i.downSince ? `<div class="note">ตั้งแต่ ${fmtDateTime(i.downSince)}</div>` : ''}</td>
+      <td>${esc(LC[i.lifecycle] || i.lifecycle)}</td></tr>`; }).join('')}</table>
+    <p class="note">${Object.keys(state.status.asset || {}).length ? 'สถานะจาก RE-PING ล่าสุด' : 'กด RE-PING เพื่อตรวจสถานะครุภัณฑ์ที่มี IP'} · อุปกรณ์ที่ไม่มี IP แสดงสถานะตามทะเบียนครุภัณฑ์</p>
     <p class="note">ข้อมูลมาจากทะเบียนครุภัณฑ์ คลิกรหัสเพื่อดูรายละเอียด เปลี่ยนสถานะ หรือโอนย้าย</p>`;
 }
 
@@ -1118,6 +1167,7 @@ function animate(now) {
     if (state.status.cam[name] === 'off') o.dot.scale.setScalar(1 + blink * 0.5);
     else if (o.dot.scale.x !== 1) o.dot.scale.setScalar(1);
   }
+  for (const b of beaconObjs) b.scale.setScalar(1 + blink * 0.6);
   if (!renderer || $('siteView').hidden) return;
   controls.update();
   renderer.render(scene, camera);
@@ -1646,7 +1696,7 @@ async function openSite(id, { keepView = false } = {}) {
 function loadSite(site, keepView = false) {
   const keepFloor = keepView ? state.floorFilter : 'all';
   state.site = site;
-  state.status = { cam: {}, sw: {}, nvr: {} };
+  state.status = { cam: {}, sw: {}, nvr: {}, asset: {} };
   state.rebooting.clear();
   state.review.clear();
   state.ptz = {};
@@ -1670,7 +1720,9 @@ function loadSite(site, keepView = false) {
 async function loadAssetPoints(id) {
   try { state.assetPoints = await api(`/sites/${id}/asset-points`); } catch { state.assetPoints = []; }
   if (state.siteId !== id) return;
-  $('stAssets').textContent = state.assetPoints.reduce((n, p) => n + p.items.length, 0);
+  const allItems = state.assetPoints.flatMap((p) => p.items);
+  const offItems = allItems.filter((i) => isDown(assetStatus(i))).length;
+  $('stAssets').innerHTML = `${allItems.length}${offItems ? ` <small style="color:var(--off)">OFF ${offItems}</small>` : ''}`;
   $('stAssetsBox').hidden = !state.assetPoints.length;
   buildScene();
   renderAssetLegend();

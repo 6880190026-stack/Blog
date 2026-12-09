@@ -31,8 +31,9 @@ async function call(site, path, body) {
 
 export const isSimulated = (site) => !site.gateway_url;
 
-/** คืน {mode, cameras:{name:'on'|'off'|'unk'}, switches:{}, nvrs:{}} */
-export async function ping(site, reg) {
+/** คืน {mode, cameras:{name:'on'|'off'|'unk'}, switches:{}, nvrs:{}, assets:{ip:'on'|'off'|'unk'}}
+ *  assetIps = IP ของครุภัณฑ์ในอาคาร (จากทะเบียนครุภัณฑ์) ตรวจพร้อมกันในรอบเดียว */
+export async function ping(site, reg, assetIps = []) {
   if (isSimulated(site)) {
     const sim = reg.simulate || {};
     const fixed = simRebooted.get(site.id) || new Set();
@@ -42,9 +43,11 @@ export async function ping(site, reg) {
     const cameras = Object.fromEntries(reg.cameras.map((c) => [c.camera_name,
       !c.ip ? 'unk' : offCam.has(c.camera_name) || switches[c.switch_stk] === 'off' ? 'off' : 'on']));
     const nvrs = Object.fromEntries(reg.nvrs.map((n) => [n.nvr_code, 'on']));
-    return { mode: 'simulated', cameras, switches, nvrs };
+    const offIp = new Set(sim.offline_ips || []);
+    const assets = Object.fromEntries(assetIps.map((ip) => [ip, offIp.has(ip) ? 'off' : 'on']));
+    return { mode: 'simulated', cameras, switches, nvrs, assets };
   }
-  const ips = [...reg.cameras, ...reg.switches, ...reg.nvrs].map((d) => d.ip).filter(Boolean);
+  const ips = [...new Set([...reg.cameras, ...reg.switches, ...reg.nvrs].map((d) => d.ip).filter(Boolean).concat(assetIps))];
   const { results = {} } = await call(site, '/api/ping', { ips });
   const st = (ip) => (ip && ip in results ? (results[ip] ? 'on' : 'off') : 'unk');
   return {
@@ -52,6 +55,7 @@ export async function ping(site, reg) {
     cameras: Object.fromEntries(reg.cameras.map((c) => [c.camera_name, st(c.ip)])),
     switches: Object.fromEntries(reg.switches.map((s) => [s.switch_stk, st(s.ip)])),
     nvrs: Object.fromEntries(reg.nvrs.map((n) => [n.nvr_code, st(n.ip)])),
+    assets: Object.fromEntries(assetIps.map((ip) => [ip, st(ip)])),
   };
 }
 

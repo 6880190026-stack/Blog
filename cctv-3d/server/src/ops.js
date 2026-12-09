@@ -4,20 +4,33 @@ import { q, tx } from './db.js';
 import { requireRole, canSeeProvince } from './auth.js';
 import { toXlsx, toPdf, fmtDT } from './reports.js';
 
-const KIND_TH = { camera: 'กล้อง', switch: 'Switch', nvr: 'NVR' };
+const KIND_TH = { camera: 'กล้อง', switch: 'Switch', nvr: 'NVR', asset: 'ครุภัณฑ์' };
 /** จุดเชื่อมรวมที่มีกล้องดับพร้อมกันตั้งแต่กี่ตัวขึ้นไปจึงแจ้งเตือน */
 export const AGGREGATION_MIN = 2;
 /** กล้องดับนานเกินกี่นาทีจึงแจ้งเตือนว่าดับนาน */
 export const LONG_OUTAGE_MIN = 240;
 
+const SITE_LOCS = `WITH RECURSIVE sub AS (SELECT location_id FROM locations WHERE site_id=$1
+    UNION ALL SELECT l.location_id FROM locations l JOIN sub ON l.parent_location_id=sub.location_id)`;
+/** ครุภัณฑ์ที่มี IP ในสถานที่ที่เชื่อมกับอาคารนี้ (ใช้ตรวจพร้อม RE-PING) */
+export async function siteAssetDevices(siteId) {
+  return (await q(`${SITE_LOCS}
+    SELECT e.equipment_id, e.asset_tag, e.pos_floor, e.point_code,
+      (SELECT identifier_value FROM equipment_identifiers i WHERE i.equipment_id=e.equipment_id AND i.identifier_type='IP'
+         ORDER BY is_primary DESC LIMIT 1) AS ip
+    FROM equipment e WHERE e.location_id IN (SELECT location_id FROM sub) AND e.lifecycle_status NOT IN ('RETIRED','DISPOSED')`, [siteId]))
+    .rows.filter((r) => r.ip && r.ip !== '0.0.0.0');
+}
+
 /** บันทึกผล RE-PING: เปิดเหตุเมื่อพบ OFF ปิดเหตุเมื่อกลับมา ON (สถานะไม่ทราบไม่เปลี่ยนอะไร) */
-export async function recordPing(site, reg, result) {
+export async function recordPing(site, reg, result, assetDevices = []) {
   const rackFloor = Object.fromEntries((reg.racks || []).map((r) => [r.rack_id, r.floor]));
   const swRack = Object.fromEntries((reg.switches || []).map((s) => [s.switch_stk, s.rack_id]));
   const devices = [
     ...(reg.cameras || []).map((c) => ({ kind: 'camera', id: c.camera_name, ip: c.ip, floor: c.floor, sw: c.switch_stk || '', rack: c.rack_id || '', st: result.cameras?.[c.camera_name] })),
     ...(reg.switches || []).map((s) => ({ kind: 'switch', id: s.switch_stk, ip: s.ip, floor: rackFloor[s.rack_id] ?? null, sw: s.switch_stk, rack: s.rack_id || '', st: result.switches?.[s.switch_stk] })),
     ...(reg.nvrs || []).map((n) => ({ kind: 'nvr', id: n.nvr_code, ip: n.ip, floor: rackFloor[n.rack_id] ?? null, sw: '', rack: n.rack_id || swRack[n.nvr_code] || '', st: result.nvrs?.[n.nvr_code] })),
+    ...assetDevices.map((a) => ({ kind: 'asset', id: a.asset_tag, ip: a.ip, floor: a.pos_floor, sw: '', rack: a.point_code || '', st: result.assets?.[a.ip] })),
   ].filter((d) => d.id);
   const source = result.mode === 'gateway' ? 'gateway' : 'simulated';
   return tx(async (c) => {
@@ -28,7 +41,7 @@ export async function recordPing(site, reg, result) {
       [site.id, d.kind, d.id, d.ip || '', Number.isInteger(d.floor) ? d.floor : null, d.sw, d.rack, source]);
       opened += r.rowCount;
     }
-    for (const kind of ['camera', 'switch', 'nvr']) {
+    for (const kind of ['camera', 'switch', 'nvr', 'asset']) {
       const on = devices.filter((x) => x.kind === kind && x.st === 'on').map((x) => x.id);
       if (!on.length) continue;
       const r = await c.query(`UPDATE incidents SET resolved_at=now() WHERE site_id=$1 AND device_kind=$2 AND device_id = ANY($3::text[])
@@ -51,6 +64,8 @@ async function alertsFor(siteIds) {
     WHERE resolved_at IS NULL AND device_kind IN ('switch','nvr') AND site_id = ANY($1::int[]) ORDER BY started_at`, [siteIds])).rows;
   const long = (await q(`SELECT site_id, device_id, ip, started_at FROM incidents WHERE resolved_at IS NULL AND device_kind='camera'
     AND started_at < now() - make_interval(mins => $2) AND site_id = ANY($1::int[]) ORDER BY started_at LIMIT 200`, [siteIds, LONG_OUTAGE_MIN])).rows;
+  const assets = (await q(`SELECT site_id, device_id, ip, rack_id, started_at FROM incidents WHERE resolved_at IS NULL AND device_kind='asset'
+    AND site_id = ANY($1::int[]) ORDER BY started_at LIMIT 300`, [siteIds])).rows;
   const site = (id) => ({ siteId: id, siteCode: sites[id]?.code, siteName: sites[id]?.name });
   return [
     ...infra.map((x) => ({ level: 'critical', type: `${x.device_kind}_down`, ...site(x.site_id), since: x.started_at,
@@ -58,6 +73,8 @@ async function alertsFor(siteIds) {
     ...agg.map((x) => ({ level: x.n >= 5 ? 'critical' : 'high', type: 'aggregation', ...site(x.site_id), since: x.since,
       title: `จุดเชื่อมรวม ${x.switch_stk}: กล้องออฟไลน์พร้อมกัน ${x.n} ตัว`, detail: `ตู้ ${x.rack_id || '—'} · ${x.devices.slice(0, 8).join(', ')}${x.n > 8 ? ' …' : ''}`,
       device: x.switch_stk, count: x.n })),
+    ...assets.map((x) => ({ level: 'high', type: 'asset_down', ...site(x.site_id), since: x.started_at,
+      title: `ครุภัณฑ์ ${x.device_id} ออฟไลน์`, detail: `IP ${x.ip || '—'}${x.rack_id ? ` · จุด ${x.rack_id}` : ''}`, device: x.device_id })),
     ...long.map((x) => ({ level: 'medium', type: 'long_outage', ...site(x.site_id), since: x.started_at,
       title: `${x.device_id} ดับนานกว่า ${Math.round(LONG_OUTAGE_MIN / 60)} ชั่วโมง`, detail: `IP ${x.ip || '—'}`, device: x.device_id })),
   ];
@@ -235,6 +252,7 @@ export function createOpsRouter({ getSite, currentRegister, audit, httpError, in
         UNION ALL SELECT l.location_id FROM locations l JOIN sub ON l.parent_location_id=sub.location_id)
       SELECT e.equipment_id, e.asset_tag, e.equipment_name, e.lifecycle_status, e.operational_status, e.point_code, e.pos_floor, e.pos_x_m, e.pos_y_m,
         t.type_code, t.type_name, l.location_name,
+        (SELECT started_at FROM incidents x WHERE x.site_id=$1 AND x.device_kind='asset' AND x.device_id=e.asset_tag AND x.resolved_at IS NULL) AS down_since,
         (SELECT identifier_value FROM equipment_identifiers i WHERE i.equipment_id=e.equipment_id AND i.identifier_type='IP' ORDER BY is_primary DESC LIMIT 1) AS ip
       FROM equipment e JOIN equipment_types t USING (equipment_type_id) LEFT JOIN locations l ON l.location_id=e.location_id
       WHERE e.location_id IN (SELECT location_id FROM sub) AND e.pos_floor IS NOT NULL AND e.lifecycle_status <> 'DISPOSED'
@@ -246,7 +264,7 @@ export function createOpsRouter({ getSite, currentRegister, audit, httpError, in
         points.set(key, { key, pointCode: x.point_code || '', floor: x.pos_floor, x: Number(x.pos_x_m), y: Number(x.pos_y_m), locationName: x.location_name, items: [] });
       }
       points.get(key).items.push({ equipmentId: x.equipment_id, assetTag: x.asset_tag, name: x.equipment_name, typeCode: x.type_code, typeName: x.type_name,
-        ip: x.ip, lifecycle: x.lifecycle_status, operational: x.operational_status });
+        ip: x.ip, lifecycle: x.lifecycle_status, operational: x.operational_status, downSince: x.down_since });
     }
     res.json([...points.values()]);
   });

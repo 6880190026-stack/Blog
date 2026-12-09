@@ -10,7 +10,7 @@ import {
   checkPasswordPolicy, loginBlocked, loginFailed, loginOk, ROLES, hasPerm,
 } from './auth.js';
 import { createAssetRouter, applyAutomatedStatus } from './assets.js';
-import { createOpsRouter, recordPing } from './ops.js';
+import { createOpsRouter, recordPing, siteAssetDevices } from './ops.js';
 import { normalizeRegister, validateRegister, emptyRegister } from '../public/js/register.js';
 import { readRegisterXlsx, writeRegisterXlsx } from './excel.js';
 import * as gateway from './gateway.js';
@@ -369,8 +369,10 @@ export function createApp() {
   app.post('/api/sites/:id/ping', requireRole('operator'), async (req, res) => {
     const site = await getSite(req, req.params.id);
     const reg = await currentRegister(site.id);
+    // ครุภัณฑ์ที่มี IP ในอาคารนี้ ตรวจในรอบเดียวกับกล้อง
+    const assetDevices = await siteAssetDevices(site.id).catch((e) => { console.error(e); return []; });
     let result;
-    try { result = await gateway.ping(site, reg.data); }
+    try { result = await gateway.ping(site, reg.data, [...new Set(assetDevices.map((a) => a.ip))]); }
     catch (e) { throw httpError(502, `RE-PING ไม่สำเร็จ: ${e.message}`); }
     const off = Object.entries(result.cameras).filter(([, s]) => s === 'off').map(([n]) => n);
     const on = Object.values(result.cameras).filter((s) => s === 'on').length;
@@ -384,10 +386,11 @@ export function createApp() {
       put(reg.data.cameras, 'camera_name', result.cameras);
       put(reg.data.switches, 'switch_stk', result.switches);
       put(reg.data.nvrs, 'nvr_code', result.nvrs);
+      for (const [ip, st0] of Object.entries(result.assets || {})) if (st0 !== 'unk') ipStatus[ip] = st0 === 'on' ? 'ONLINE' : 'OFFLINE';
       assetsUpdated = await applyAutomatedStatus(ipStatus, { userId: req.user.id }).catch((e) => { console.error(e); return 0; });
     }
     // ประวัติอุปกรณ์ดับ (SLA): เปิดเหตุเมื่อ OFF ปิดเมื่อกลับมา ON
-    const incidents = await recordPing(site, reg.data, result).catch((e) => { console.error(e); return null; });
+    const incidents = await recordPing(site, reg.data, result, assetDevices).catch((e) => { console.error(e); return null; });
     res.json({ ...result, assets_updated: assetsUpdated, incidents, at: new Date().toISOString() });
   });
 

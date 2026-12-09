@@ -187,6 +187,31 @@ if (!process.env.TEST_DATABASE_URL) {
     assert.deepEqual([d.pointCode, d.posFloor, d.posX, d.posY], ['1A2-1', 1, 12.5, 4.2]);
   });
 
+  test('RE-PING ตรวจครุภัณฑ์บนผังตาม IP: เปิด/ปิดเหตุ แจ้งเตือน และสถานะในจุดติดตั้ง', async () => {
+    await setSim({ offline_ips: ['10.169.11.41'] });
+    const p = await admin.call('POST', `/api/sites/${site.id}/ping`);
+    assert.equal(p.status, 200);
+    assert.equal(p.body.assets['10.169.11.41'], 'off');
+    const inc = (await admin.call('GET', `/api/sites/${site.id}/incidents?status=open`)).body.find((i) => i.deviceKind === 'asset');
+    assert.equal(inc.deviceId, 'C.6302-0310');
+    assert.equal(inc.rackId, '1A2-1', 'เก็บรหัสจุดติดตั้ง');
+    const al = (await viewer.call('GET', `/api/sites/${site.id}/alerts`)).body.find((a) => a.type === 'asset_down');
+    assert.equal(al.device, 'C.6302-0310');
+    const pt = (await viewer.call('GET', `/api/sites/${site.id}/asset-points`)).body[0];
+    const c = pt.items.find((i) => i.assetTag === 'C.6302-0310');
+    assert.ok(c.downSince);
+    assert.equal(pt.items.find((i) => i.assetTag === 'M.6302-1310').downSince, null, 'จอไม่มี IP ไม่ถูกตรวจ');
+    // โหมดจำลองไม่เขียนสถานะลงทะเบียนครุภัณฑ์
+    assert.equal(c.operational, 'UNKNOWN');
+    const rep = await viewer.call('GET', `/api/sites/${site.id}/reports/offline?format=xlsx`);
+    assert.equal(rep.status, 200);
+    await setSim({});
+    const p2 = await admin.call('POST', `/api/sites/${site.id}/ping`);
+    assert.equal(p2.body.assets['10.169.11.41'], 'on');
+    assert.ok(p2.body.incidents.resolved >= 1);
+    assert.equal((await viewer.call('GET', `/api/sites/${site.id}/asset-points`)).body[0].items.find((i) => i.assetTag === 'C.6302-0310').downSince, null);
+  });
+
   test('ลบไซต์ถาวร: เฉพาะ Central Admin ต้องพิมพ์รหัสยืนยัน ลบผัง ทะเบียน ประวัติ และไฟล์', async () => {
     const plan = new FormData();
     plan.append('file', new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>'], { type: 'image/svg+xml' }), 'F1.svg');
