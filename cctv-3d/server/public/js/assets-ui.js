@@ -16,6 +16,8 @@ let H; // helper จาก app.js: { esc, showDialog, onDialogClose, me, provinc
 const st = { meta: null, ref: null, lastList: '#/equipment' };
 const $ = (id) => document.getElementById(id);
 const esc = (s) => H.esc(s);
+const escIp = (t) => esc(t).replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, (m) => `<span class="ipv">${m}</span>`);
+const ipv = (ip, empty = '–') => (ip ? `<span class="ipv">${esc(ip)}</span>` : empty);
 const perm = (p) => (H.me().perms || []).includes(p);
 const fmtDT = (d) => (d ? new Date(d).toLocaleString('th-TH', { hour12: false, dateStyle: 'medium', timeStyle: 'short' }) : '–');
 const fmtD = (d) => (d ? new Date(`${d}T00:00:00`).toLocaleDateString('th-TH', { dateStyle: 'medium' }) : '–');
@@ -126,7 +128,7 @@ async function dashboard() {
     </div>
     ${alerts.length ? `<section class="box alertbox"><h2>🔔 แจ้งเตือนจากผัง CCTV (${alerts.length})</h2>
       ${alerts.slice(0, 8).map((a) => `<div class="alert ${a.level === 'medium' ? 'warn' : 'bad'}"><a href="#/site/${a.siteId}"><b>${esc(a.siteCode)}</b></a> · ${esc(a.title)}
-        <span class="note">ตั้งแต่ ${fmtDT(a.since)} · ${esc(a.detail)}</span></div>`).join('')}
+        <span class="note">ตั้งแต่ ${fmtDT(a.since)} · ${escIp(a.detail)}</span></div>`).join('')}
       ${alerts.length > 8 ? `<div class="note">และอีก ${alerts.length - 8} รายการ</div>` : ''}</section>` : ''}
     <section class="box"><h2>การเปลี่ยนสถานะล่าสุด</h2>
       ${d.recentChanges.length ? `<div class="tblwrap"><table class="grid"><tr><th>เวลา</th><th>อุปกรณ์</th><th>มิติ</th><th>สถานะ</th><th>โดย</th><th>เหตุผล</th></tr>
@@ -178,7 +180,7 @@ async function equipmentList(h) {
     ${res.data.length ? `<div class="tblwrap"><table class="grid eq"><tr>${th('assetTag', 'Asset Tag')}${th('equipmentName', 'ชื่ออุปกรณ์')}${th('type', 'ประเภท')}${th('location', 'สถานที่')}
       ${th('lifecycleStatus', 'Lifecycle')}${th('operationalStatus', 'Operational')}${th('criticality', 'ความสำคัญ')}<th>เจ้าของ</th>${th('updatedAt', 'อัปเดต')}</tr>
       ${res.data.map((e) => `<tr data-go="${e.equipmentId}"><td class="mono"><a href="#/equipment/${e.equipmentId}">${esc(e.assetTag)}</a></td>
-        <td>${esc(e.equipmentName)}${e.primaryIp ? `<div class="note mono">${esc(e.primaryIp)}</div>` : ''}</td><td>${esc(e.typeCode)}</td>
+        <td>${esc(e.equipmentName)}${e.primaryIp ? `<div class="note mono">${ipv(e.primaryIp)}</div>` : ''}</td><td>${esc(e.typeCode)}</td>
         <td>${esc(e.locationName || '–')}</td><td>${badge('lc', e.lifecycleStatus)}</td><td>${badge('op', e.operationalStatus)}</td>
         <td>${badge('cr', e.criticality)}</td><td>${esc(e.ownerOrgUnitCode || '–')}</td><td class="note">${fmtDT(e.updatedAt)}</td></tr>`).join('')}</table></div>
       <div class="pager">${pg.page > 1 ? `<a href="#" data-page="${pg.page - 1}">‹ ก่อนหน้า</a>` : ''}<span>หน้า ${pg.page} / ${Math.max(1, pg.totalPages)}</span>
@@ -368,7 +370,7 @@ async function equipmentDetail(id, h) {
   if (tab === 'overview') {
     T.innerHTML = `<div class="cols"><section class="box"><h2>ข้อมูลอุปกรณ์</h2>${kv([
       ['Equipment ID', `<span class="mono">${esc(e.equipmentId)}</span>`], ['ผู้ผลิต', esc(e.manufacturerName || '–')], ['รุ่น', esc(e.model || '–')],
-      ['Serial Number', `<span class="mono">${esc(e.serialNumber || '–')}</span>`], ['IP หลัก', `<span class="mono">${esc(e.primaryIp || '–')}</span>`],
+      ['Serial Number', `<span class="mono">${esc(e.serialNumber || '–')}</span>`], ['IP หลัก', `<span class="mono">${ipv(e.primaryIp)}</span>`],
       ['จุดติดตั้งบนผัง', e.posFloor !== null ? `${esc(e.pointCode || '–')} · ชั้น ${e.posFloor} (x ${e.posX} m, y ${e.posY} m)` : esc(e.pointCode || '–')],
       ['รายละเอียด', esc(e.description || '–')]])}</section>
       <section class="box"><h2>จัดซื้อและประกัน</h2>${kv([
@@ -379,7 +381,7 @@ async function equipmentDetail(id, h) {
       ['สร้างโดย', `${esc(e.createdBy)} · ${fmtDT(e.createdAt)}`], ['แก้ไขล่าสุด', `${esc(e.updatedBy)} · ${fmtDT(e.updatedAt)}`]])}</section></div>`;
   } else if (tab === 'identifiers') {
     T.innerHTML = `<section class="box">${e.identifiers.length ? `<table class="grid"><tr><th>ประเภท</th><th>ค่า</th><th>ค่าหลัก</th><th></th></tr>
-      ${e.identifiers.map((i) => `<tr><td>${esc(i.identifierType)}</td><td class="mono">${esc(i.identifierValue)}</td><td>${i.isPrimary ? '✓' : ''}</td>
+      ${e.identifiers.map((i) => `<tr><td>${esc(i.identifierType)}</td><td class="mono">${i.identifierType === 'IP' ? ipv(i.identifierValue) : esc(i.identifierValue)}</td><td>${i.isPrimary ? '✓' : ''}</td>
         <td>${perm('equipment.write') && !disposed ? `<button data-del="${i.identifierId}">ลบ</button>` : ''}</td></tr>`).join('')}</table>`
     : '<div class="note">ยังไม่มีตัวระบุ</div>'}
       ${perm('equipment.write') && !disposed ? `<form id="idForm" class="inline"><select name="t">${opt(st.meta.identifierTypes, 'IP')}</select>
@@ -733,9 +735,9 @@ function refDialog(tab, ref, item, err = '', keep = null) {
 // ------------------------------------------------------------------ Audit Log (อ่านอย่างเดียว)
 function auditTable(rows) {
   if (!rows.length) return '<div class="note">ไม่มีรายการ</div>';
-  const show = (o) => (o && Object.keys(o).length ? `<pre>${esc(JSON.stringify(o, null, 1).slice(0, 1500))}</pre>` : '');
+  const show = (o) => (o && Object.keys(o).length ? `<pre>${escIp(JSON.stringify(o, null, 1).slice(0, 1500))}</pre>` : '');
   return `<div class="tblwrap"><table class="grid audit"><tr><th>เวลา</th><th>ผู้กระทำ</th><th>การกระทำ</th><th>รายการ</th><th>ก่อน</th><th>หลัง</th></tr>
-    ${rows.map((a) => `<tr><td>${fmtDT(a.occurredAt)}</td><td>${esc(a.actor)}<div class="note">${esc(a.ip || '')}</div></td>
+    ${rows.map((a) => `<tr><td>${fmtDT(a.occurredAt)}</td><td>${esc(a.actor)}<div class="note">${ipv(a.ip, '')}</div></td>
       <td>${esc(ACTION_TH[a.action] || a.action)}<div class="note">${esc(a.entityName || '')}</div></td>
       <td>${a.entityName === 'Equipment' && a.recordId ? `<a href="#/equipment/${esc(a.recordId)}">${esc(a.target)}</a>` : esc(a.target)}
         ${a.detail?.reason ? `<div class="note">เหตุผล: ${esc(a.detail.reason)}</div>` : ''}</td>
@@ -1114,7 +1116,7 @@ function chgDetail(c) {
   const p = c.payload || {}, b = c.before || {};
   const pos = (f, x, y, code) => `ชั้น ${esc(f)} (${esc(x)}, ${esc(y)} ม.)${code ? ` จุด ${esc(code)}` : ''}`;
   if (c.changeType === 'MOVE') return `${esc(b.assetTag)}: ${b.posFloor != null ? pos(b.posFloor, b.posX, b.posY, b.pointCode) : '–'} → ${pos(p.posFloor, p.posX, p.posY, p.pointCode)}`;
-  if (c.changeType === 'ADD') return `${esc(p.equipment?.assetTag)} ${esc(p.equipment?.equipmentName)}${p.equipment?.ip ? ` · ${esc(p.equipment.ip)}` : ''} · ${pos(p.posFloor, p.posX, p.posY, p.pointCode)}`;
+  if (c.changeType === 'ADD') return `${esc(p.equipment?.assetTag)} ${esc(p.equipment?.equipmentName)}${p.equipment?.ip ? ` · ${ipv(p.equipment.ip)}` : ''} · ${pos(p.posFloor, p.posX, p.posY, p.pointCode)}`;
   if (c.changeType === 'REPLACE') return `${esc(b.assetTag)} → ${esc(p.newEquipment?.assetTag)} ${esc(p.newEquipment?.equipmentName)} · เครื่องเดิม${AFTER_TH[p.oldStatus] || ''}`;
   return `${esc(b.assetTag)} · ${AFTER_TH[p.targetStatus] || ''}`;
 }

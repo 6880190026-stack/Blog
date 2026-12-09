@@ -551,3 +551,8 @@ table.chg tr.focus td { background: rgba(245, 158, 11, .15); }
 fieldset.pos { border: 1px solid var(--line, #d9d6e8); border-radius: 8px; padding: 8px 10px; display: grid; gap: 6px; }
 .row3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .note.warn { color: #b45309; }
+/* ซ่อน IP address บนหน้าจอ (ปุ่ม IP บนแถบด้านบน) */
+:root[data-ip="hide"] .ipv { font-size: 0; letter-spacing: 0; user-select: none; }
+:root[data-ip="hide"] .ipv::after { content: "•••.•••.•••.•••"; font-size: 0.8rem; letter-spacing: 0.02em; opacity: 0.75; }
+.themebar .iptoggle { font-weight: 700; font-size: 11px; position: relative; }
+.themebar .iptoggle[aria-pressed="false"] { text-decoration: line-through; opacity: 0.85; }

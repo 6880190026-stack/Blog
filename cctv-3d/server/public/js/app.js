@@ -52,6 +52,12 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+/** IP บนหน้าจอ: ซ่อนด้วย CSS ตามปุ่ม IP (สลับได้ทันทีโดยไม่ต้องวาดใหม่) */
+const ipv = (ip, empty = '—') => (ip ? `<span class="ipv">${esc(ip)}</span>` : empty);
+/** IP ในข้อความล้วน (tooltip / title) */
+/** ข้อความที่มี IP ปนอยู่ (แจ้งเตือน บันทึก ประวัติ) → escape แล้วครอบ IP ให้ซ่อนได้ */
+const escIp = (text) => esc(text).replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, (m) => `<span class="ipv">${m}</span>`);
+const ipText = (ip) => (!ip ? '' : window.appIp?.hidden() ? '•••.•••.•••.•••' : ip);
 const fmtTime = (d) => d.toLocaleTimeString('th-TH', { hour12: false });
 const fmtDate = (d) => new Date(d).toLocaleString('th-TH', { hour12: false, dateStyle: 'medium', timeStyle: 'short' });
 const fmtSize = (n) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
@@ -82,7 +88,7 @@ function markDirty(source) {
 function log(msg, cls = '') {
   const el = document.createElement('div');
   el.className = cls;
-  el.textContent = `[${fmtTime(new Date())}] ${msg}`;
+  el.innerHTML = escIp(`[${fmtTime(new Date())}] ${msg}`);
   $('log').prepend(el);
   if (cls === 'bad' && $('siteView').hidden) alert(msg); // นอกหน้าผังไม่มีแถบบันทึกให้เห็น
 }
@@ -606,12 +612,12 @@ function renderList() {
       const sel = state.selected?.kind === 'point' && state.selected.id === p.key ? ' sel' : '';
       const sw = [...new Set(p.items.map((i) => i.typeCode))].slice(0, 5).map((t) => `<i style="background:${typeColorCss(t)}"></i>`).join('');
       const downN = p.items.filter((i) => isDown(assetStatus(i))).length;
-      html.push(`<div class="item${sel}" data-kind="point" data-id="${esc(p.key)}"><span class="ptsw">${sw}</span><span class="n">จุด ${esc(p.pointCode)} · ${p.items.length} ชิ้น${downN ? ` <b style="color:var(--off)">· OFF ${downN}</b>` : ''}</span><span class="ip">${esc(p.items.find((i) => i.typeCode === 'C')?.ip || p.items[0]?.ip || '')}</span></div>`);
+      html.push(`<div class="item${sel}" data-kind="point" data-id="${esc(p.key)}"><span class="ptsw">${sw}</span><span class="n">จุด ${esc(p.pointCode)} · ${p.items.length} ชิ้น${downN ? ` <b style="color:var(--off)">· OFF ${downN}</b>` : ''}</span><span class="ip">${ipv(p.items.find((i) => i.typeCode === 'C')?.ip || p.items[0]?.ip, '')}</span></div>`);
     }
     for (const c of cams) {
       const st = c._unregistered ? 'unreg' : camStatus(c.camera_name);
       const sel = state.selected?.kind === 'camera' && state.selected.id === c.camera_name ? ' sel' : '';
-      html.push(`<div class="item${sel}" data-kind="camera" data-id="${esc(c.camera_name)}"><span class="dot ${st}"></span><span class="n" title="${esc(c.camera_name)}">${esc(c.camera_name)}</span><span class="ip">${esc(c.ip || '—')}</span></div>`);
+      html.push(`<div class="item${sel}" data-kind="camera" data-id="${esc(c.camera_name)}"><span class="dot ${st}"></span><span class="n" title="${esc(c.camera_name)}">${esc(c.camera_name)}</span><span class="ip">${ipv(c.ip)}</span></div>`);
     }
   }
   box.innerHTML = html.join('') || '<div class="note" style="padding:10px">ไม่พบอุปกรณ์</div>';
@@ -693,7 +699,7 @@ function renderCameraPanel(name) {
     <h3>ข้อมูลอุปกรณ์</h3>
     <table class="kv">
       <tr><td>STK Code</td><td>${esc(c.stk_code) || '—'}</td></tr>
-      <tr><td>IP</td><td>${esc(c.ip) || '—'}</td></tr>
+      <tr><td>IP</td><td>${ipv(c.ip)}</td></tr>
       <tr><td>ชั้น / จุดที่</td><td>F${c.floor} / ${esc(c.point_no)}</td></tr>
       <tr><td>ตำแหน่ง (x, y)</td><td>${round1(c.x_m)} m, ${round1(c.y_m)} m · ทิศ ${Math.round(c.direction_deg)}°</td></tr>
       <tr><td>Switch / พอร์ต</td><td>${esc(c.switch_stk) || '—'} / ${esc(c.switch_port) || '—'}</td></tr>
@@ -820,7 +826,7 @@ function openAlerts() {
   showDialog(`<h2>🔔 ศูนย์แจ้งเตือน (Local Alerts) · ${esc(state.meta.code)}</h2>
     <p class="note">คำนวณจากเหตุที่ยังไม่ปิดหลัง RE-PING ล่าสุด · จุดเชื่อมรวม = กล้องใต้ Switch เดียวดับพร้อมกันตั้งแต่ 2 ตัว (มักเป็นปัญหา Switch / ไฟเลี้ยง / สาย Uplink)</p>
     ${list.length ? `<div class="scroll">${list.map((a, i) => `<div class="alert ${lvl[a.level]}"><b>${esc(a.title)}</b> <span class="note">ตั้งแต่ ${fmtDateTime(a.since)}</span>
-      <div class="note">${esc(a.detail)}</div><button type="button" data-go="${i}">ดูบนผัง</button></div>`).join('')}</div>` : '<div class="alert ok">ไม่มีการแจ้งเตือน</div>'}`);
+      <div class="note">${escIp(a.detail)}</div><button type="button" data-go="${i}">ดูบนผัง</button></div>`).join('')}</div>` : '<div class="alert ok">ไม่มีการแจ้งเตือน</div>'}`);
   $('dialogBody').querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', () => {
     const a = list[Number(b.dataset.go)];
     $('dialog').close();
@@ -854,7 +860,7 @@ async function openReports(err = '') {
     ${err ? `<div class="alert bad">${esc(err)}</div>` : ''}
     <h3>ประวัติอุปกรณ์ดับล่าสุด (${inc.length})</h3>
     <div class="scroll"><table class="grid"><tr><th>อุปกรณ์</th><th>เริ่มดับ</th><th>ออนไลน์</th><th>นาที</th><th>สาเหตุ / การแก้ไข</th></tr>
-    ${inc.map((i) => `<tr class="${i.resolvedAt ? '' : 'open'}"><td>${esc(i.deviceId)}<div class="note">${esc(i.ip)}${i.source === 'simulated' ? ' · จำลอง' : ''}</div></td>
+    ${inc.map((i) => `<tr class="${i.resolvedAt ? '' : 'open'}"><td>${esc(i.deviceId)}<div class="note">${ipv(i.ip, '')}${i.source === 'simulated' ? ' · จำลอง' : ''}</div></td>
       <td>${fmtDateTime(i.startedAt)}</td><td>${i.resolvedAt ? fmtDateTime(i.resolvedAt) : '<span class="badge off">ยังไม่กลับมา</span>'}</td><td>${i.minutes}</td>
       <td>${esc(i.cause)}${i.action ? ` → ${esc(i.action)}` : ''}${can('operator') ? ` <a href="#" data-inc="${i.id}">${i.cause || i.action ? 'แก้' : '+ ระบุสาเหตุ'}</a>` : ''}</td></tr>`).join('')}
     </table>${inc.length ? '' : '<div class="note">ยังไม่มีประวัติ — กด RE-PING เพื่อเริ่มบันทึก</div>'}</div>`);
@@ -986,7 +992,7 @@ function renderPointPanel(key) {
         return pend ? `<a href="#" data-chg="${esc(pend.requestId)}">⏳ ${esc(CHG_TH[pend.changeType])}รออนุมัติ</a>`
           : `<button type="button" data-req="MOVE" data-eq="${esc(i.equipmentId)}" title="แจ้งย้ายตำแหน่ง">ย้าย</button><button type="button" data-req="REPLACE" data-eq="${esc(i.equipmentId)}" title="แจ้งเปลี่ยนเครื่องใหม่">เปลี่ยน</button><button type="button" data-req="REMOVE" data-eq="${esc(i.equipmentId)}" title="แจ้งถอดออก">ถอด</button>`;
       })()}</div>` : ''}</td><td><i class="sw" style="background:${typeColorCss(i.typeCode)}"></i>${esc(i.typeName)}</td>
-      <td>${esc(i.ip || '–')}</td><td><span class="opdot" style="background:#${(OP_COLOR[st] || OP_COLOR.UNKNOWN).toString(16).padStart(6, '0')}"></span>${esc(OP_TH[st] || st)}${i.downSince ? `<div class="note">ตั้งแต่ ${fmtDateTime(i.downSince)}</div>` : ''}</td>
+      <td>${ipv(i.ip, '–')}</td><td><span class="opdot" style="background:#${(OP_COLOR[st] || OP_COLOR.UNKNOWN).toString(16).padStart(6, '0')}"></span>${esc(OP_TH[st] || st)}${i.downSince ? `<div class="note">ตั้งแต่ ${fmtDateTime(i.downSince)}</div>` : ''}</td>
       <td>${esc(LC[i.lifecycle] || i.lifecycle)}</td></tr>`; }).join('')}</table>
     ${can('operator') ? `<p><button type="button" id="btnAddHere">＋ แจ้งติดตั้งเพิ่มที่จุดนี้</button></p>` : ''}
     <p class="note">${Object.keys(state.status.asset || {}).length ? 'สถานะจาก RE-PING ล่าสุด' : 'กด RE-PING เพื่อตรวจสถานะครุภัณฑ์ที่มี IP'} · อุปกรณ์ที่ไม่มี IP แสดงสถานะตามทะเบียนครุภัณฑ์</p>
@@ -1026,20 +1032,20 @@ function renderRackPanel(id) {
     for (let p = 1; p <= (s.ports || 8); p++) {
       const c = cams.find((x) => x.switch_stk === s.switch_stk && Number(x.switch_port) === p);
       const cs = c ? (ss === 'off' ? 'off' : camStatus(c.camera_name)) : '';
-      ports.push(`<div class="port ${c ? 'used ' + cs : ''}" ${c ? `data-cam="${esc(c.camera_name)}" title="${esc(c.camera_name)} · ${esc(c.ip)}"` : 'title="ว่าง"'}><i></i>${p}</div>`);
+      ports.push(`<div class="port ${c ? 'used ' + cs : ''}" ${c ? `data-cam="${esc(c.camera_name)}" title="${esc(c.camera_name)} · ${esc(ipText(c.ip))}"` : 'title="ว่าง"'}><i></i>${p}</div>`);
     }
     for (let p = 1; p <= (s.sfp_ports || 0); p++) {
       const used = (p === 1 && up) || (p === 2 && downstream.length) || (p === 1 && !up && downstream.length);
       ports.push(`<div class="port sfp ${used ? ss : ''}" title="SFP ${p}${used ? ' · Uplink' : ' · ว่าง'}"><i></i>SFP${p}</div>`);
     }
-    html.push(`<div class="switch"><div class="sw-h"><span>Switch ${esc(s.switch_stk)} · ${esc(s.ip)}</span>${stBadge(ss)}</div>
+    html.push(`<div class="switch"><div class="sw-h"><span>Switch ${esc(s.switch_stk)} · ${ipv(s.ip)}</span>${stBadge(ss)}</div>
       <div class="ports">${ports.join('')}</div>
       <div class="note">Surge ${esc(s.surge_stk) || '—'} · PSU ${esc(s.psu_sn) || '—'}</div></div>`);
   }
   if (!sws.length) html.push('<div class="note">ไม่มี Switch ในตู้นี้ในทะเบียน</div>');
   for (const n of nvrs) {
     const used = state.site.cameras.filter((c) => c.nvr_code === n.nvr_code).length;
-    html.push(`<div class="nvr">NVR ${esc(n.nvr_code)} · ${esc(n.ip)} · ใช้ ${used}/${n.channels} ช่อง ${stBadge(state.status.nvr[n.nvr_code] || 'unk')}</div>`);
+    html.push(`<div class="nvr">NVR ${esc(n.nvr_code)} · ${ipv(n.ip)} · ใช้ ${used}/${n.channels} ช่อง ${stBadge(state.status.nvr[n.nvr_code] || 'unk')}</div>`);
   }
   if (downstream.length) html.push(`<h3>ตู้ที่ Uplink เข้ามา</h3><div class="note">${downstream.map((d) => `<a href="#" data-rack="${esc(d.rack_id)}">${esc(d.name)}</a>`).join(' · ')}</div>`);
   if (state.edit) html.push('<div class="edit-box note">โหมดแก้ไข: ลากกล่อง Rack บนผังเพื่อย้ายตำแหน่ง</div>');
@@ -1110,7 +1116,7 @@ canvasEl.addEventListener('pointermove', (ev) => {
     const { kind, id } = hit.object.userData;
     const rect = stage.getBoundingClientRect();
     let text = id;
-    if (kind === 'camera') { const c = state.site.cameras.find((x) => x.camera_name === id); text = `${id} · ${c?.ip || '—'}`; }
+    if (kind === 'camera') { const c = state.site.cameras.find((x) => x.camera_name === id); text = `${id} · ${ipText(c?.ip) || '—'}`; }
     else if (kind === 'point') { const pt = state.assetPoints.find((x) => x.key === id); text = `จุด ${pt?.pointCode || ''} · ${pt?.items.map((i) => i.assetTag).slice(0, 4).join(', ')}${pt?.items.length > 4 ? ' …' : ''}`; }
     else text = state.site.racks.find((r) => r.rack_id === id)?.name || id;
     tip.textContent = text;
@@ -1618,7 +1624,7 @@ async function openHistory(tab = 'versions') {
       const rows = await api(`/sites/${state.siteId}/audit`);
       box.innerHTML = rows.length ? `<table class="grid"><tr><th>เมื่อ</th><th>ผู้ใช้</th><th>การกระทำ</th><th>รายละเอียด</th></tr>${rows.map((r) => `
         <tr><td>${fmtDate(r.at)}</td><td>${esc(r.username)}</td><td>${esc(r.action)}</td>
-        <td>${esc(r.target)} ${r.detail && Object.keys(r.detail).length ? `<div class="note">${esc(JSON.stringify(r.detail)).slice(0, 300)}</div>` : ''}</td></tr>`).join('')}</table>`
+        <td>${esc(r.target)} ${r.detail && Object.keys(r.detail).length ? `<div class="note">${escIp(JSON.stringify(r.detail).slice(0, 300))}</div>` : ''}</td></tr>`).join('')}</table>`
         : '<p class="note">ยังไม่มีบันทึก</p>';
     }
   } catch (e) { box.innerHTML = `<div class="alert bad">${esc(e.message)}</div>`; }
@@ -1882,7 +1888,7 @@ async function requestChange(type, item = null, d = {}) {
       <div class="row3"><label>Serial No. <input type="text" id="cSn" maxlength="100" value="${esc(d.serialNumber ?? '')}"></label>
       <label>รุ่น <input type="text" id="cModel" maxlength="150" value="${esc(d.model ?? '')}"></label>
       <label>IP <input type="text" id="cIp" maxlength="15" value="${esc(d.ip ?? '')}" placeholder="${type === 'REPLACE' ? 'ว่าง = ใช้ IP เดิม' : ''}"></label></div>`;
-  const head = item ? `<p class="note">${esc(item.assetTag)} · ${esc(item.name || '')} · ${esc(item.typeName || '')}${item.ip ? ` · ${esc(item.ip)}` : ''}</p>` : '';
+  const head = item ? `<p class="note">${esc(item.assetTag)} · ${esc(item.name || '')} · ${esc(item.typeName || '')}${item.ip ? ` · ${ipv(item.ip)}` : ''}</p>` : '';
   const body = {
     MOVE: posFields(),
     ADD: newEq() + posFields(),
@@ -2042,6 +2048,8 @@ $('btnExport').onclick = () => exportExcel();
 $('btnPlans').onclick = openPlansDialog;
 $('btnDetect').onclick = openDetectDialog;
 $('btnSettings').onclick = openSettings;
+// สลับแสดง/ซ่อน IP: ข้อความบนหน้าจอเปลี่ยนด้วย CSS ทันที ส่วน title ของช่องพอร์ตต้องวาดแผงใหม่
+window.addEventListener('ipchange', () => { if (state.selected && !$('siteView').hidden) renderPanel(); });
 $('btnChanges').onclick = () => openChanges();
 $('btnPrint').onclick = () => window.open(`print.html?site=${state.siteId}`, '_blank', 'noopener');
 $('btnSave').onclick = saveRegister;

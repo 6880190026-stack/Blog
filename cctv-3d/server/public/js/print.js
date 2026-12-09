@@ -134,12 +134,12 @@ function floorPages(f, opts) {
     <div class="foot"><span>ตำแหน่งอ้างอิงทะเบียนครุภัณฑ์ (ระบบทะเบียนครุภัณฑ์ กรมธนารักษ์)</span><span>ชั้น ${f.floor}</span></div></section>`];
   if (opts.table && pts.length) {
     const rows = pts.flatMap((p) => p.items.map((i, k) => `<tr>${k === 0 ? `<td rowspan="${p.items.length}">${esc(p.pointCode || '–')}<div>(${p.x}, ${p.y})</div></td>` : ''}
-      <td>${esc(i.assetTag)}</td><td><span class="sw" style="background:${typeColorCss(i.typeCode)}"></span>${esc(i.typeName)}</td><td>${esc(i.name)}</td><td>${esc(i.ip || '–')}</td>
+      <td>${esc(i.assetTag)}</td><td><span class="sw" style="background:${typeColorCss(i.typeCode)}"></span>${esc(i.typeName)}</td><td>${esc(i.name)}</td>${opts.ip ? `<td>${esc(i.ip || '–')}</td>` : ''}
       <td class="${i.operational === 'OFFLINE' || i.operational === 'ERROR' ? 'off' : ''}">${esc(OP_TH[i.operational] || i.operational)}</td></tr>`));
     const per = 34;
     for (let i = 0; i < rows.length; i += per) {
       pages.push(`<section class="page">${header(`รายการอุปกรณ์ ชั้น ${f.floor}${rows.length > per ? ` (${i / per + 1}/${Math.ceil(rows.length / per)})` : ''}`)}
-        <table><tr><th>จุด (x, y ม.)</th><th>รหัสครุภัณฑ์</th><th>ประเภท</th><th>ชื่ออุปกรณ์</th><th>IP</th><th>สถานะ</th></tr>${rows.slice(i, i + per).join('')}</table>
+        <table><tr><th>จุด (x, y ม.)</th><th>รหัสครุภัณฑ์</th><th>ประเภท</th><th>ชื่ออุปกรณ์</th>${opts.ip ? '<th>IP</th>' : ''}<th>สถานะ</th></tr>${rows.slice(i, i + per).join('')}</table>
         <div class="foot"><span></span><span>ชั้น ${f.floor}</span></div></section>`);
     }
   }
@@ -185,7 +185,7 @@ function fixLightPlan(img) {
 }
 
 function render() {
-  const opts = { cams: $('chkCams').checked, table: $('chkTable').checked, log: $('chkLog').checked };
+  const opts = { cams: $('chkCams').checked, table: $('chkTable').checked, log: $('chkLog').checked, ip: $('chkIp').checked };
   const sel = $('selFloor').value;
   // ทุกชั้น: ข้ามชั้นที่ไม่มีทั้งผังและอุปกรณ์ (เช่น อาคารศูนย์ราชการที่สำนักงานอยู่เฉพาะชั้น 4)
   const used = (f) => D.site.plans.some((p) => p.floor === f.floor) || D.points.some((p) => p.floor === f.floor)
@@ -195,7 +195,7 @@ function render() {
   $('doc').querySelectorAll('.plan img').forEach(fixLightPlan);
 }
 
-['selFloor', 'chkCams', 'chkTable', 'chkLog'].forEach((id) => $(id).addEventListener('change', () => D && render()));
+['selFloor', 'chkCams', 'chkTable', 'chkLog', 'chkIp'].forEach((id) => $(id).addEventListener('change', () => D && render()));
 $('btnPrint').addEventListener('click', async () => {
   // รอภาพผังโหลดครบก่อนเปิดหน้าต่างพิมพ์
   await Promise.all([...document.images].map((im) => (im.complete ? null : new Promise((r) => { im.onload = im.onerror = r; }))));
