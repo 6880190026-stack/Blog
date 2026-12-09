@@ -7,7 +7,7 @@ const LC_TH = { PLANNED: 'วางแผน', ORDERED: 'สั่งซื้�
 const OP_TH = { UNKNOWN: 'ไม่ทราบ', ONLINE: 'ออนไลน์', OFFLINE: 'ออฟไลน์', WARNING: 'คำเตือน', ERROR: 'ขัดข้อง', MAINTENANCE: 'ปิดซ่อมบำรุง' };
 const CR_TH = { LOW: 'ต่ำ', MEDIUM: 'ปานกลาง', HIGH: 'สูง', CRITICAL: 'วิกฤต' };
 const CAT_TH = { IT_NETWORK: 'IT & Network', SECURITY: 'Security', POWER: 'Electrical & Power', FACILITY: 'Facility & Building', IOT: 'IoT & Other', OTHER: 'อื่น ๆ' };
-const LT_TH = { SITE: 'ไซต์', BUILDING: 'อาคาร', FLOOR: 'ชั้น', ROOM: 'ห้อง', OTHER: 'อื่น ๆ' };
+const LT_TH = { SITE: 'ไซต์', BUILDING: 'อาคาร', FLOOR: 'ชั้น', ROOM: 'โซน / ห้อง', OTHER: 'อื่น ๆ' };
 const ACTION_TH = { CREATE: 'สร้าง', UPDATE: 'แก้ไข', DELETE: 'ลบ', STATUS_CHANGE: 'เปลี่ยนสถานะ', TRANSFER: 'โอนย้าย', IMPORT: 'นำเข้า', EXPORT: 'ส่งออก' };
 
 import { typeColorCss } from './type-colors.js';
@@ -66,6 +66,20 @@ function locTree(locs) {
 const locOptions = (locs, sel, blank = '— ไม่ระบุ —', { activeOnly = true, exclude } = {}) => `<option value="">${esc(blank)}</option>`
   + locTree(locs).filter((l) => (!activeOnly || l.isActive || l.locationId === sel) && l.locationId !== exclude)
     .map((l) => `<option value="${l.locationId}" ${l.locationId === sel ? 'selected' : ''}>${'  '.repeat(l.depth)}${esc(l.locationCode)} · ${esc(l.locationName)}</option>`).join('');
+/** สถานที่แบ่งเป็น จังหวัด › อาคาร › โซน สำหรับตัวกรอง */
+function locLevels(locs) {
+  const byId = new Map(locs.map((l) => [l.locationId, l]));
+  const up = (l, f) => { for (let x = l, i = 0; x && i < 20; x = byId.get(x.parentLocationId), i++) if (f(x)) return x; return null; };
+  const provinces = [...new Map(locs.filter((l) => l.provinceId).map((l) => [l.provinceId, l.provinceName])).entries()]
+    .sort((a, b) => String(a[1]).localeCompare(String(b[1]), 'th'));
+  let buildings = locs.filter((l) => l.locationType === 'BUILDING');
+  // จังหวัดที่ไม่มีระดับอาคาร: ใช้สถานที่ระดับบนสุดแทน
+  const withB = new Set(buildings.map((b) => b.provinceId));
+  buildings = buildings.concat(locs.filter((l) => !l.parentLocationId && !withB.has(l.provinceId)));
+  const zones = locs.filter((l) => l.locationType === 'ROOM').map((z) => ({ ...z, buildingId: up(z, (x) => buildings.includes(x))?.locationId }));
+  const short = (b) => b.locationCode.replace(/-B\d+$/, '');
+  return { provinces, buildings, zones, short, byId };
+}
 const refOptions = (list, idKey, label, sel, blank = '— ไม่ระบุ —') => `<option value="">${esc(blank)}</option>`
   + list.filter((x) => x.isActive !== false || x[idKey] === sel).map((x) => `<option value="${x[idKey]}" ${x[idKey] === sel ? 'selected' : ''}>${esc(label(x))}</option>`).join('');
 
@@ -141,7 +155,7 @@ async function dashboard() {
 }
 
 // ------------------------------------------------------------------ Equipment List (Screen 2)
-const LIST_FILTERS = ['q', 'equipmentType', 'locationId', 'lifecycleStatus', 'operationalStatus', 'criticality', 'ownerOrgUnitId', 'warrantyExpiringDays', 'alert', 'includeDisposed', 'sort', 'page'];
+const LIST_FILTERS = ['q', 'equipmentType', 'provinceId', 'buildingId', 'zoneId', 'locationId', 'lifecycleStatus', 'operationalStatus', 'criticality', 'ownerOrgUnitId', 'warrantyExpiringDays', 'alert', 'includeDisposed', 'sort', 'page'];
 async function equipmentList(h) {
   setNav('eq');
   st.lastList = h;
@@ -169,7 +183,8 @@ async function equipmentList(h) {
     <form id="eqFilter" class="filters">
       <input type="search" name="q" placeholder="ค้นหา Asset Tag / Serial / ชื่อ / IP / MAC" value="${esc(qs.get('q') || '')}">
       <select name="equipmentType">${refOptions(ref.types, 'typeCode', (t) => `${t.typeCode} · ${t.typeName}`, qs.get('equipmentType'), 'ทุกประเภท')}</select>
-      <select name="locationId">${locOptions(ref.locs, qs.get('locationId'), 'ทุกสถานที่', { activeOnly: false })}</select>
+      <select name="provinceId" id="fProv"></select><select name="buildingId" id="fBld"></select><select name="zoneId" id="fZone"></select>
+      ${qs.get('locationId') && !qs.get('buildingId') && !qs.get('zoneId') ? `<input type="hidden" name="locationId" id="fLoc" value="${esc(qs.get('locationId'))}">` : ''}
       <select name="lifecycleStatus">${opt(st.meta.lifecycle, qs.get('lifecycleStatus'), LC_TH, 'ทุก Lifecycle')}</select>
       <select name="operationalStatus">${opt(st.meta.operational, qs.get('operationalStatus'), OP_TH, 'ทุก Operational')}</select>
       <select name="criticality">${opt(st.meta.criticality, qs.get('criticality'), CR_TH, 'ทุกระดับความสำคัญ')}</select>
@@ -179,11 +194,12 @@ async function equipmentList(h) {
     </form>
     ${special.length ? `<div class="alert warn">ตัวกรองพิเศษ: ${special.join(' · ')}</div>` : ''}
     <div class="note">พบ ${pg.total.toLocaleString('th-TH')} รายการ</div>
-    ${res.data.length ? `<div class="tblwrap"><table class="grid eq"><tr>${th('assetTag', 'Asset Tag')}${th('equipmentName', 'ชื่ออุปกรณ์')}${th('type', 'ประเภท')}${th('location', 'สถานที่')}
+    ${res.data.length ? `<div class="tblwrap"><table class="grid eq"><tr>${th('assetTag', 'Asset Tag')}${th('equipmentName', 'ชื่ออุปกรณ์')}${th('type', 'ประเภท')}${th('location', 'อาคาร / จังหวัด')}<th>โซน</th>
       ${th('lifecycleStatus', 'Lifecycle')}${th('operationalStatus', 'Operational')}${th('criticality', 'ความสำคัญ')}<th>เจ้าของ</th>${th('updatedAt', 'อัปเดต')}</tr>
       ${res.data.map((e) => `<tr data-go="${e.equipmentId}"><td class="mono"><a href="#/equipment/${e.equipmentId}">${esc(e.assetTag)}</a></td>
         <td>${esc(e.equipmentName)}${e.primaryIp ? `<div class="note mono">${ipv(e.primaryIp)}</div>` : ''}</td><td>${esc(e.typeCode)}</td>
-        <td>${esc(e.locationName || '–')}</td><td>${badge('lc', e.lifecycleStatus)}</td><td>${badge('op', e.operationalStatus)}</td>
+        <td>${e.buildingName ? `<span class="mono">${esc(e.buildingCode || '')}</span> ${esc(e.buildingName)}<div class="note">${esc(e.provinceName || '')}</div>` : esc(e.locationName || '–')}</td>
+        <td>${esc(e.zoneName ? e.zoneName.replace(/^โซน\s*/, '') : '–')}${e.floorName ? `<div class="note">${esc(e.floorName.replace(/^.*(ชั้น\s*\S+)$/, '$1'))}</div>` : ''}</td><td>${badge('lc', e.lifecycleStatus)}</td><td>${badge('op', e.operationalStatus)}</td>
         <td>${badge('cr', e.criticality)}</td><td>${esc(e.ownerOrgUnitCode || '–')}</td><td class="note">${fmtDT(e.updatedAt)}</td></tr>`).join('')}</table></div>
       <div class="pager">${pg.page > 1 ? `<a href="#" data-page="${pg.page - 1}">‹ ก่อนหน้า</a>` : ''}<span>หน้า ${pg.page} / ${Math.max(1, pg.totalPages)}</span>
         ${pg.page < pg.totalPages ? `<a href="#" data-page="${pg.page + 1}">ถัดไป ›</a>` : ''}</div>`
@@ -209,6 +225,24 @@ async function equipmentList(h) {
   });
   if ($('eqImport')) $('eqImport').onclick = openImport;
   if ($('eqPlanPdf')) $('eqPlanPdf').onclick = () => openPlanImport();
+  // ตัวกรองสถานที่ 3 ระดับ: จังหวัด › อาคาร › โซน
+  const lv = locLevels(ref.locs);
+  const sel = { prov: qs.get('provinceId') || '', bld: qs.get('buildingId') || '', zone: qs.get('zoneId') || '' };
+  if (!sel.prov && qs.get('locationId')) sel.prov = String(lv.byId.get(qs.get('locationId'))?.provinceId || '');
+  const fill = () => {
+    $('fProv').innerHTML = `<option value="">ทุกจังหวัด</option>${lv.provinces.map(([id, n]) => `<option value="${id}" ${String(id) === sel.prov ? 'selected' : ''}>${esc(n)}</option>`).join('')}`;
+    const bs = lv.buildings.filter((b) => !sel.prov || String(b.provinceId) === sel.prov).sort((a, b) => lv.short(a).localeCompare(lv.short(b)));
+    $('fBld').innerHTML = `<option value="">${sel.prov ? `ทุกอาคาร (${bs.length})` : 'ทุกอาคาร — เลือกจังหวัดก่อน'}</option>${sel.prov ? bs.map((b) => `<option value="${b.locationId}" ${b.locationId === sel.bld ? 'selected' : ''}>${esc(lv.short(b))} · ${esc(b.locationName)}</option>`).join('') : ''}`;
+    $('fBld').disabled = !sel.prov;
+    const zs = sel.bld ? lv.zones.filter((z) => z.buildingId === sel.bld).sort((a, b) => a.locationName.localeCompare(b.locationName, 'th', { numeric: true })) : [];
+    $('fZone').innerHTML = `<option value="">${sel.bld ? `ทุกโซน (${zs.length})` : 'ทุกโซน — เลือกอาคารก่อน'}</option>${zs.map((z) => `<option value="${z.locationId}" ${z.locationId === sel.zone ? 'selected' : ''}>${esc(z.locationName)}</option>`).join('')}`;
+    $('fZone').disabled = !sel.bld;
+  };
+  fill();
+  const dropLoc = () => $('fLoc')?.remove();
+  $('fProv').onchange = () => { sel.prov = $('fProv').value; sel.bld = ''; sel.zone = ''; dropLoc(); fill(); };
+  $('fBld').onchange = () => { sel.bld = $('fBld').value; sel.zone = ''; dropLoc(); fill(); };
+  $('fZone').onchange = () => { sel.zone = $('fZone').value; dropLoc(); };
 }
 
 // ------------------------------------------------------------------ นำเข้าผัง PDF (รูปแบบกรมธนารักษ์) → blueprint 3 มิติ + ทะเบียนครุภัณฑ์
@@ -604,16 +638,43 @@ async function locationsPage() {
   const ref = await loadRef(true);
   const canEdit = perm('equipment.write');
   const rows = locTree(ref.locs);
+  // จำนวนอุปกรณ์รวมสถานที่ย่อย (ตรงกับลิงก์ที่กรองรวมสถานที่ย่อย)
+  const tot = new Map(rows.map((l) => [l.locationId, l.equipmentCount || 0]));
+  for (const l of [...rows].reverse()) if (l.parentLocationId && tot.has(l.parentLocationId)) tot.set(l.parentLocationId, tot.get(l.parentLocationId) + tot.get(l.locationId));
+  // แบ่งตามจังหวัด: แต่ละกลุ่มคือสถานที่ระดับบนสุดพร้อมสถานที่ย่อย (อาคาร › ชั้น › โซน)
+  const groups = new Map();
+  let cur = null;
+  for (const l of rows) {
+    if (l.depth === 0) {
+      const k = l.provinceName || 'ไม่ระบุจังหวัด';
+      if (!groups.has(k)) groups.set(k, { rows: [], buildings: 0, zones: 0, items: 0, provinceId: l.provinceId });
+      cur = groups.get(k);
+      cur.items += tot.get(l.locationId) || 0;
+    }
+    cur.rows.push(l);
+    if (l.locationType === 'BUILDING') cur.buildings++;
+    if (l.locationType === 'ROOM') cur.zones++;
+  }
+  const keys = [...groups.keys()].sort((a, b) => a.localeCompare(b, 'th'));
+  const tableOf = (g) => `<table class="grid"><tr><th>รหัส / ชื่อ</th><th>ประเภท</th><th>ผัง 3 มิติ</th><th>อุปกรณ์</th><th></th></tr>
+    ${g.rows.map((l) => `<tr class="${l.isActive ? '' : 'off'} lt-${l.locationType}"><td style="padding-left:${8 + l.depth * 18}px"><span class="mono">${esc(l.locationCode)}</span> · ${esc(l.locationName)}${l.isActive ? '' : ' <span class="note">(ปิดใช้งาน)</span>'}</td>
+      <td>${esc(LT_TH[l.locationType] || l.locationType)}</td>
+      <td>${l.siteId ? `<a href="#/site/${l.siteId}">เปิดผัง</a>` : ''}</td>
+      <td><a href="#/equipment?locationId=${l.locationId}">${tot.get(l.locationId)}</a></td>
+      <td>${canEdit ? `<button data-edit="${l.locationId}">แก้ไข</button> <button data-child="${l.locationId}">+ ลูก</button>` : ''}</td></tr>`).join('')}</table>`;
   main(`
     <div class="page-h"><h1>สถานที่</h1>${canEdit ? '<button class="primary" id="locNew">+ เพิ่มสถานที่</button>' : ''}</div>
-    <p class="note">โครงสร้างลำดับชั้น ไซต์ › อาคาร › ชั้น › ห้อง · สถานที่ลูกใช้จังหวัดเดียวกับสถานที่แม่ · เชื่อมไซต์กับผัง CCTV 3 มิติได้</p>
-    ${rows.length ? `<div class="tblwrap"><table class="grid"><tr><th>รหัส / ชื่อ</th><th>ประเภท</th><th>จังหวัด</th><th>ผัง 3 มิติ</th><th>อุปกรณ์</th><th></th></tr>
-    ${rows.map((l) => `<tr class="${l.isActive ? '' : 'off'}"><td style="padding-left:${8 + l.depth * 18}px"><span class="mono">${esc(l.locationCode)}</span> · ${esc(l.locationName)}${l.isActive ? '' : ' <span class="note">(ปิดใช้งาน)</span>'}</td>
-      <td>${esc(LT_TH[l.locationType] || l.locationType)}</td><td>${esc(l.provinceName || '–')}</td>
-      <td>${l.siteId ? `<a href="#/site/${l.siteId}">เปิดผัง</a>` : ''}</td>
-      <td><a href="#/equipment?locationId=${l.locationId}">${l.equipmentCount}</a></td>
-      <td>${canEdit ? `<button data-edit="${l.locationId}">แก้ไข</button> <button data-child="${l.locationId}">+ ลูก</button>` : ''}</td></tr>`).join('')}</table></div>`
+    <p class="note">แบ่งตามจังหวัด › อาคาร › ชั้น › โซน · คลิกชื่อจังหวัดเพื่อดูสถานที่ย่อย · สถานที่ลูกใช้จังหวัดเดียวกับสถานที่แม่ · เชื่อมอาคารกับผัง 3 มิติได้</p>
+    ${rows.length ? `<input type="search" id="locFind" placeholder="ค้นหาจังหวัด / อาคาร / รหัส" class="locfind">
+    <div class="provgroups">${keys.map((k) => { const g = groups.get(k); return `<details class="provgrp" data-k="${esc(k)} ${esc(g.rows.map((r) => `${r.locationCode} ${r.locationName}`).join(' '))}">
+      <summary><b>${esc(k)}</b><span class="note">อาคาร ${g.buildings} · โซน ${g.zones} · อุปกรณ์ ${g.items.toLocaleString('th-TH')}</span>
+        ${g.provinceId ? `<a href="#/equipment?provinceId=${g.provinceId}" class="note">ดูครุภัณฑ์ ›</a>` : ''}</summary>
+      <div class="tblwrap">${tableOf(g)}</div></details>`; }).join('')}</div>`
     : '<div class="empty">ยังไม่มีสถานที่</div>'}`);
+  $('locFind')?.addEventListener('input', (e) => {
+    const t = e.target.value.trim().toLowerCase();
+    $('assetMain').querySelectorAll('.provgrp').forEach((d) => { const hit = !t || d.dataset.k.toLowerCase().includes(t); d.hidden = !hit; if (t && hit) d.open = true; });
+  });
   if ($('locNew')) $('locNew').onclick = () => locationDialog(ref, null, null);
   $('assetMain').querySelectorAll('[data-edit]').forEach((b) => { b.onclick = () => locationDialog(ref, ref.locs.find((l) => l.locationId === b.dataset.edit), null); });
   $('assetMain').querySelectorAll('[data-child]').forEach((b) => { b.onclick = () => locationDialog(ref, null, b.dataset.child); });

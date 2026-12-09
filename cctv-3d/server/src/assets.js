@@ -326,6 +326,36 @@ async function transfer(c, req, eq, { locationId, orgId, userId, reason }) {
     after: { location_id: newLoc, owner_org_unit_id: newOrg, assigned_to_user_id: userId }, detail: { reason } });
 }
 
+/** จังหวัด / อาคาร / ชั้น / โซน ของสถานที่ (เดินขึ้นตามลำดับชั้น) */
+async function locContext(ids) {
+  const list = [...new Set(ids.filter(Boolean))];
+  const out = new Map();
+  if (!list.length) return out;
+  const rows = (await q(`WITH RECURSIVE up AS (
+      SELECT l.location_id AS start, l.location_id, l.location_code, l.location_name, l.location_type, l.parent_location_id, l.site_id, 0 AS d
+        FROM locations l WHERE l.location_id = ANY($1::uuid[])
+      UNION ALL SELECT up.start, x.location_id, x.location_code, x.location_name, x.location_type, x.parent_location_id, x.site_id, up.d + 1
+        FROM locations x JOIN up ON x.location_id=up.parent_location_id WHERE up.d < 20)
+    SELECT up.*, pr.name AS province_name, st.code AS site_code FROM up
+      JOIN locations s0 ON s0.location_id=up.start LEFT JOIN provinces pr ON pr.id=s0.province_id LEFT JOIN sites st ON st.id=up.site_id
+    ORDER BY up.start, up.d`, [list])).rows;
+  const by = new Map();
+  for (const r of rows) { if (!by.has(r.start)) by.set(r.start, []); by.get(r.start).push(r); }
+  for (const [id, chain] of by) {
+    const self = chain[0];
+    const bld = chain.find((x) => x.location_type === 'BUILDING') || chain.find((x) => x.site_id) || chain[chain.length - 1];
+    const floor = chain.find((x) => x.location_type === 'FLOOR');
+    const siteCode = chain.find((x) => x.site_code)?.site_code || null;
+    out.set(id, {
+      provinceName: self.province_name || null,
+      buildingName: bld?.location_name || null, buildingCode: siteCode || bld?.location_code || null, buildingId: bld?.location_id || null,
+      floorName: floor?.location_name || null,
+      zoneName: self.location_type === 'ROOM' && self.location_id !== bld?.location_id ? self.location_name : null,
+    });
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------ ค้นหา
 const SORTS = {
   assetTag: 'e.asset_tag', equipmentName: 'e.equipment_name', type: 't.type_code', location: 'l.location_name',
@@ -355,8 +385,11 @@ function buildSearch(user, query) {
   if (op.length) where.push(`e.operational_status = ANY(${p(op)}::varchar[])`);
   const cr = listParam(query.criticality, CRITICALITY);
   if (cr.length) where.push(`e.criticality = ANY(${p(cr)}::varchar[])`);
-  if (s(query.locationId)) {
-    const loc = uuidParam(query.locationId, 'สถานที่');
+  // จังหวัด › อาคาร › โซน (เลือกระดับล่างสุดที่ระบุ)
+  if (s(query.provinceId)) where.push(`l.province_id=${p(Number(query.provinceId) || 0)}`);
+  const locId = s(query.zoneId) || s(query.buildingId) || s(query.locationId);
+  if (locId) {
+    const loc = uuidParam(locId, 'สถานที่');
     where.push(`e.location_id IN (WITH RECURSIVE sub AS (SELECT location_id FROM locations WHERE location_id=${p(loc)}
       UNION ALL SELECT l2.location_id FROM locations l2 JOIN sub ON l2.parent_location_id=sub.location_id) SELECT location_id FROM sub)`);
   }
@@ -463,7 +496,9 @@ export function createAssetRouter() {
       LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`, params)).rows.map((x) => x.equipment_id);
     const rows = ids.length ? (await q(`${EQ_SELECT} WHERE e.equipment_id = ANY($1::uuid[])`, [ids])).rows : [];
     const byId = new Map(rows.map((x) => [x.equipment_id, x]));
-    ok(req, res, ids.map((id) => toApi(byId.get(id))), 200, { pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) } });
+    const ctx = await locContext(rows.map((x) => x.location_id));
+    ok(req, res, ids.map((id) => { const x = byId.get(id); return { ...toApi(x), ...(ctx.get(x.location_id) || {}) }; }), 200,
+      { pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) } });
   });
 
   r.post('/equipment', requirePerm('equipment.write'), async (req, res) => {

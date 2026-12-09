@@ -558,3 +558,12 @@ fieldset.pos { border: 1px solid var(--line, #d9d6e8); border-radius: 8px; paddi
 .themebar .iptoggle[aria-pressed="false"] { text-decoration: line-through; opacity: 0.85; }
 .tplbox { border: 1px solid var(--line, #d9d6e8); border-radius: 10px; padding: 10px 12px; display: grid; gap: 6px; }
 .tplbox .btnlink { margin-right: 8px; }
+/* สถานที่แบ่งตามจังหวัด */
+.locfind { width: 100%; max-width: 420px; margin: 4px 0 10px; }
+.provgroups { display: grid; gap: 6px; }
+.provgrp { border: 1px solid var(--line, #d9d6e8); border-radius: 10px; background: var(--panel, transparent); }
+.provgrp > summary { cursor: pointer; padding: 10px 12px; display: flex; gap: 14px; align-items: baseline; flex-wrap: wrap; }
+.provgrp[open] > summary { border-bottom: 1px solid var(--line, #d9d6e8); }
+.provgrp .tblwrap { padding: 4px 8px 8px; }
+tr.lt-BUILDING td:first-child { font-weight: 600; }
+.filters select:disabled { opacity: .55; }
