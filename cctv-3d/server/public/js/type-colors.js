@@ -15,6 +15,8 @@ export const TYPE_LABEL = {
   C: 'คอมพิวเตอร์', AIO: 'All in One', NB: 'โน้ตบุ๊ก', TB: 'แท็บเล็ต', M: 'จอภาพ', ML: 'จอ LED', U: 'UPS', PL: 'เลเซอร์พรินเตอร์',
   PC: 'พรินเตอร์สี', DP: 'ดอทเมตริกซ์', PB: 'พิมพ์สมุดคู่ฝาก', PT: 'พิมพ์บาร์โค้ด', SC: 'สแกนเนอร์', SW: 'Switch', SE: 'Server',
   SSD: 'SSD', RAM: 'RAM', R: 'Router', H: 'Hub', NAS: 'NAS',
+  AP: 'Access Point', FW: 'Firewall', AC: 'Access Control', FH: 'Firewall', FO: 'Firewall', RO: 'Router', EX: 'External Disk',
+  ED: 'External Disk', RAD: 'RAM', B: 'RAM', PD: 'เครื่องพิมพ์', W: 'UPS', CAM: 'กล้อง', TV: 'โทรทัศน์', TE: 'อุปกรณ์ TE',
 };
 /** สีของประเภทที่ไม่อยู่ในตาราง: คำนวณจากรหัส ให้ได้สีเดิมทุกครั้ง */
 export function typeColor(code) {

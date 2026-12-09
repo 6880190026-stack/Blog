@@ -9,6 +9,9 @@
 //       สร้างอาคารในผัง 3 มิติ (ถ้ายังไม่มี) อัปโหลดผังทุกชั้น แล้วนำเข้าทะเบียนครุภัณฑ์ ทำซ้ำได้
 //       ใช้บัญชีจาก CLI_USERNAME + NEW_ADMIN_PASSWORD
 //
+//   node src/cli.js disable-user <username>
+//       ปิดใช้งานบัญชี (เช่น บัญชีชั่วคราวสำหรับนำเข้า) และลบ session ที่ค้างอยู่
+//
 //   node src/cli.js import-batch <prefix ในถัง> [--only KKN,CMI]
 //       อ่าน <prefix>/manifest.json (ผลจาก scripts/treasury_region_split.py) แล้วนำเข้าทุกอาคารตามรายการ
 //       แต่ละอาคารอยู่ที่ <prefix>/<dir>/register.xlsx, F<n>.png อาคารที่ผิดพลาดจะข้ามไปทำอาคารถัดไป และสรุปตอนจบ
@@ -39,6 +42,14 @@ async function createAdmin(username, display) {
   await q(`INSERT INTO audit_log (username, action, target, detail) VALUES ('cli', $1, $2, '{"role":"admin","province_ids":null}')`,
     [r.rows[0].created ? 'user_created' : 'user_updated', username]);
   console.log(`${r.rows[0].created ? 'สร้าง' : 'ปรับปรุง'}ผู้ดูแลส่วนกลาง ${username} แล้ว (ทุกจังหวัด)`);
+}
+
+async function disableUser(username) {
+  const r = await q('UPDATE users SET disabled=true WHERE username=$1 RETURNING id', [username || '']);
+  if (!r.rowCount) return die(`ไม่พบผู้ใช้ ${username}`);
+  await q('DELETE FROM sessions WHERE user_id=$1', [r.rows[0].id]);
+  await q(`INSERT INTO audit_log (username, action, target, detail) VALUES ('cli', 'user_disabled', $1, '{}')`, [username]);
+  console.log(`ปิดใช้งานบัญชี ${username} แล้ว`);
 }
 
 async function importPlan(prefix) {
@@ -131,7 +142,8 @@ try {
   if (cmd === 'create-admin') await createAdmin(rest[0], rest[1]);
   else if (cmd === 'import-plan') await importPlan(rest[0]);
   else if (cmd === 'import-batch') await importBatch(rest[0]);
-  else die('คำสั่งที่มี: create-admin, import-plan, import-batch');
+  else if (cmd === 'disable-user') await disableUser(rest[0]);
+  else die('คำสั่งที่มี: create-admin, disable-user, import-plan, import-batch');
 } catch (e) {
   die(e.message);
 } finally {

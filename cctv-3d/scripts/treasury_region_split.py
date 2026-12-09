@@ -121,13 +121,17 @@ def main():
             g['code'] = abbr if i == 0 else f'{abbr}-{i + 1}'
 
     report, manifest, seen_tags, seen_ips = [], [], {}, {}
-    entry_re = re.compile(r'\b[A-Z]{1,5}\.\d{4}-\d{3,5}\S*')
-    strict_re = re.compile(r'\b([A-Z]{1,5})\s?\.?\s?(\d{4}-\d{3,5})\s*/\s*([0-9.]+|-)\s*/\s*(\d+[A-Z]\d+)-(\d+)\b')
+    # ใช้กติกาเดียวกับตัวแปลงรายอาคาร (รวมการแก้รูปแบบที่พิมพ์ผิดชัดเจน)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('tpi', os.path.join(HERE, 'treasury_plan_import.py'))
+    tpi = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tpi)
+    strict_re = tpi.ENTRY
     # อาคารที่ข้าม (นำเข้าไว้แล้ว) ยังต้องกันรหัสและ IP ซ้ำ
     for g in groups:
         if g.get('code', '').upper() in skip:
             for n in g['pages']:
-                for m in strict_re.finditer(run('pdftotext', '-f', str(n), '-l', str(n), '-raw', a.pdf, '-')):
+                for m in strict_re.finditer(tpi.normalize_text(run('pdftotext', '-f', str(n), '-l', str(n), '-raw', a.pdf, '-'))[0]):
                     seen_tags.setdefault(f'{m.group(1)}.{m.group(2)}', g['code'])
                     if m.group(3) not in ('-', '0.0.0.0'):
                         seen_ips.setdefault(m.group(3), f'{m.group(1)}.{m.group(2)} ({g["code"]})')
@@ -152,9 +156,9 @@ def main():
             run('pdfunite', *parts, src) if len(parts) > 1 else shutil.copy(parts[0], src)
             # รายการที่รูปแบบผิด (อ่านไม่ได้)
             txt = run('pdftotext', '-raw', src, '-')
-            loose = set(entry_re.findall(txt))
-            strict = {m.group(0) for m in strict_re.finditer(txt)}
-            odd = sorted(x for x in loose if not any(x.startswith(s.split('/')[0]) for s in strict))
+            ntxt = tpi.normalize_text(txt)[0]
+            odd = sorted(ln.strip() for ln in ntxt.split('\n') for t in tpi.TOKEN.finditer(ln)
+                          if not strict_re.match(ln[t.start():]))
             try:
                 out = run(sys.executable, os.path.join(HERE, 'treasury_plan_import.py'), src, '--office', g['code'], '--province', g['province'],
                           '--site-code', g['code'], '--width-m', str(a.width_m), '--out', d)

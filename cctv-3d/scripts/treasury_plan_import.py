@@ -32,11 +32,62 @@ TYPE_NAMES = {
     'SR': 'เครื่องอ่านบัตรสมาร์ทการ์ด', 'HC': 'เครื่องสแกนบาร์โค้ด', 'PL': 'เครื่องพิมพ์เลเซอร์', 'PC': 'เครื่องพิมพ์สี',
     'DP': 'เครื่องพิมพ์ดอทเมตริกซ์', 'PB': 'เครื่องพิมพ์สมุดคู่ฝาก', 'PT': 'เครื่องพิมพ์บาร์โค้ด', 'PO': 'พล็อตเตอร์', 'SC': 'สแกนเนอร์',
     'COPY': 'เครื่องถ่ายเอกสาร', 'PJ': 'โปรเจคเตอร์', 'SB': 'Smart Board', 'U': 'UPS',
+    'AC': 'Access Control', 'FH': 'Firewall', 'FO': 'Firewall', 'RO': 'Router', 'EX': 'External Disk', 'RAD': 'หน่วยความจำ RAM',
+    'B': 'หน่วยความจำ RAM', 'PD': 'เครื่องพิมพ์', 'W': 'UPS', 'TE': 'อุปกรณ์ TE (ยังไม่ทราบชนิด)',
     'AP': 'Access Point', 'FW': 'Firewall', 'CAM': 'กล้อง', 'CCTV': 'กล้อง CCTV', 'NVR': 'NVR / DVR', 'TV': 'โทรทัศน์',
 }
 # อุปกรณ์ที่ติดตั้งกับคอมพิวเตอร์ในจุดเดียวกัน
 ATTACHED = {'M', 'ML', 'SSD', 'RAM', 'U'}
-ENTRY = re.compile(r'\b([A-Z]{1,5})\s?\.?\s?(\d{4}-\d{3,5})\s*/\s*([0-9.]+|-)\s*/\s*(\d+[A-Z]\d+)-(\d+)\b')
+ENTRY = re.compile(r'\b([A-Z]{1,5})\s?\.?\s?(\d{4}-\d{3,6}(?:-\d{3,4})?)\s*/\s*([0-9.]+|-)\s*/\s*(\d+[A-Z]\d+)-(\d+)\b')
+TOKEN = re.compile(r'\b[A-Z]{1,5}\s?\.?\s?\d{4}-\d{3,6}(?:-\d{3,4})?')
+NOTE_WORDS = re.compile(r'(เครื่อง)?ไม่ได้ใช้งาน')
+
+
+def normalize_text(text):
+    """แก้รูปแบบรายการที่พิมพ์ผิดชัดเจนในผัง คืน (ข้อความที่แก้แล้ว, [(เดิม, ใหม่)], {รหัส: หมายเหตุ})
+    เช่น  C.6306-019410.163.11.49/3B4-28 → C.6306-0194/10.163.11.49/3B4-28   (ขาด /)
+          U.6601-2189//3A2-5 → U.6601-2189/-/3A2-5 · M.6805-1046/1B1-35 → M.6805-1046/-/1B1-35 (ไม่มีช่อง IP)
+          2D3--2 → 2D3-2 · 4B4\\-14 → 4B4-14 · /-0.0.0.0/ → /0.0.0.0/ · /ไม่ได้ใช้งาน/ → /-/ (เก็บเป็นหมายเหตุ)"""
+    fixes, notes, out = [], {}, []
+    for line in text.split('\n'):
+        toks = list(TOKEN.finditer(line))
+        if not toks:
+            out.append(line)
+            continue
+        parts, last = [], 0
+        for i, t in enumerate(toks):
+            end = toks[i + 1].start() if i + 1 < len(toks) else len(line)
+            seg = line[t.start():end]
+            m = re.match(r'(\S+)', seg)
+            raw = m.group(1) if m else seg
+            fixed = raw
+            if not ENTRY.match(raw):
+                f = fixed.replace('\\', '')
+                tag = re.match(r'[A-Z]{1,5}\s?\.?\s?\d{4}-\d{3,6}(?:-\d{3,4})?', f).group(0)
+                rest = f[len(tag):]
+                # ขาด / ระหว่างเลขครุภัณฑ์กับ IP: 6306-019410.163.11.49 (เลขชุดหลัง 4 หลัก)
+                m2 = re.match(r'^([A-Z]{1,5}\s?\.?\s?\d{4}-\d{4})(\d{1,3}(?:\.\d{1,3}){3})$', tag + re.match(r'^[\d.]*', rest).group(0))
+                if m2 and not rest.startswith('/'):
+                    tag, rest = m2.group(1), '/' + m2.group(2) + rest[len(m2.group(0)) - len(tag):]
+                rest = re.sub(r'^-(?=/)', '', rest)                              # 1122-/ → 1122/
+                nm = NOTE_WORDS.search(rest)
+                if nm:
+                    notes[re.sub(r'^([A-Z]+)\.?', r'\1.', re.sub(r'\s', '', tag))] = f'ในผังระบุ "{nm.group(0)}"'
+                    rest = NOTE_WORDS.sub('-', rest)
+                rest = re.sub(r'/-?(\d{1,3}(?:\.\d{1,3}){3})/', r'/\1/', rest)   # /-0.0.0.0/
+                rest = re.sub(r'//+', '/-/', rest)                               # // → /-/
+                rest = re.sub(r'/-/-/', '/-/', rest)
+                rest = re.sub(r'/-?(\d+[A-Z]\d+)-+(\d+)', r'/\1-\2', rest)       # /-1C5-9, 2D3--2
+                if re.match(r'^/(\d+[A-Z]\d+-\d+)', rest):                      # ไม่มีช่อง IP
+                    rest = '/-' + rest
+                cand = tag + rest
+                if ENTRY.match(cand):
+                    fixed = cand
+                    fixes.append((raw, cand))
+            parts.append(line[last:t.start()] + fixed + seg[len(raw):])
+            last = end
+        out.append(''.join(parts) + line[last:])
+    return '\n'.join(out), fixes, notes
 IPV4 = re.compile(r'^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$')
 ZONE = re.compile(r'^(\d+)([A-Z])(\d+)$')
 
@@ -102,10 +153,13 @@ def main():
     orgs = list(zip(codes, names)) if codes and len(codes) == len(names) else ([(f'{office}-ORG', office_name)])
 
     plan_pages = []      # [{'page', 'floor', 'crop', 'zones', 'points'}]
-    entries = []
+    entries, fixes, page_notes = [], [], {}
     for n, w, h, words in pages:
         fm = re.search(r'สถานที่\s*:[^\n]*?ชั้น\s*(\d+)', texts[n])
         floor = int(fm.group(1)) if fm else None
+        texts[n], fx, nt = normalize_text(texts[n])
+        fixes.extend((n, a, b) for a, b in fx)
+        page_notes.update(nt)
         found = [(m.groups(), n) for m in ENTRY.finditer(texts[n])]
         zones = [(t, x0, y0, x1, y1) for t, x0, y0, x1, y1 in words if ZONE.match(t)]
         # กรอบชื่อเรื่องเริ่มที่คำว่า "สถานที่" ตัดส่วนนั้นออก
@@ -218,6 +272,11 @@ def main():
         desc = f'ติดตั้งร่วมกับ {host}' if typ in ATTACHED and host and host != tag else ''
         if p and p[2]:
             desc = (desc + ' · ' if desc else '') + 'ตำแหน่งบนผังโดยประมาณ (ไม่พบเลขจุด วางที่ป้ายโซน)'
+        if tag in page_notes:
+            desc = (desc + ' · ' if desc else '') + page_notes[tag]
+        fx = next((a for _, a, b in fixes if b.startswith(tag + '/') or b.replace(' ', '').startswith(tag + '/')), None)
+        if fx:
+            desc = (desc + ' · ' if desc else '') + f'แก้รูปแบบจากผัง "{fx}"'
         rows.append({
             'asset_tag': tag, 'equipment_name': f'{TYPE_NAMES.get(typ, typ)} จุด {zone}-{pt}', 'type_code': typ, 'criticality': 'MEDIUM',
             'lifecycle_status': 'DEPLOYED', 'location_code': f'{office}-{zone}', 'owner_org_unit_code': orgs[0][0],
@@ -258,6 +317,8 @@ def main():
     for f, (wm, dm) in sorted(floor_dims.items()):
         print(f'ชั้น {f}: ผัง {office}-F{f}.png ขนาดที่ใช้คำนวณ {wm} × {dm} m · เลขจุดบนผัง {len(floors[f]["points"])}')
     print(f'ไฟล์นำเข้า: {out}')
+    for n, a, b in fixes:
+        warnings.append(f'แก้รูปแบบรายการ (หน้า {n}): "{a}" → "{b}"')
     if approx_n[0]:
         warnings.insert(0, f'{approx_n[0]} รายการไม่พบเลขจุดบนผัง วางไว้ที่ป้ายโซนแทน (ตำแหน่งโดยประมาณ ปรับได้ด้วยคำขอย้ายตำแหน่ง)')
     for w in notes + warnings:
