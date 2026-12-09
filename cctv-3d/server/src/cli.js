@@ -88,7 +88,12 @@ async function session() {
     if (!res.ok) throw new Error(`${method} ${path} → ${res.status} ${JSON.stringify(j).slice(0, 2000)}`);
     return j;
   };
-  await call('POST', '/api/auth/login', { username: process.env.CLI_USERNAME, password: process.env.NEW_ADMIN_PASSWORD });
+  try {
+    await call('POST', '/api/auth/login', { username: process.env.CLI_USERNAME, password: process.env.NEW_ADMIN_PASSWORD });
+  } catch (e) {
+    server.close();
+    throw new Error(`เข้าสู่ระบบด้วย ${process.env.CLI_USERNAME} ไม่ได้ (รหัสผ่านใน NEW_ADMIN_PASSWORD ไม่ตรงกับบัญชี) ${e.message.slice(0, 200)}`);
+  }
   return { call, close: () => server.close() };
 }
 
