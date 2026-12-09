@@ -34,6 +34,7 @@ TYPE_NAMES = {
     'COPY': 'เครื่องถ่ายเอกสาร', 'PJ': 'โปรเจคเตอร์', 'SB': 'Smart Board', 'U': 'UPS',
     'AC': 'Access Control', 'FH': 'Firewall', 'FO': 'Firewall', 'RO': 'Router', 'EX': 'External Disk', 'RAD': 'หน่วยความจำ RAM',
     'B': 'หน่วยความจำ RAM', 'PD': 'เครื่องพิมพ์', 'W': 'UPS', 'TE': 'อุปกรณ์ TE (ยังไม่ทราบชนิด)',
+    'SL': 'ชุดไฟเวที (Stage Lighting)', 'VW': 'Video Wall', 'VP': 'Video Processor', 'VDO': 'อุปกรณ์วิดีโอ (VDO)',
     'AP': 'Access Point', 'FW': 'Firewall', 'CAM': 'กล้อง', 'CCTV': 'กล้อง CCTV', 'NVR': 'NVR / DVR', 'TV': 'โทรทัศน์',
 }
 # อุปกรณ์ที่ติดตั้งกับคอมพิวเตอร์ในจุดเดียวกัน
@@ -47,7 +48,7 @@ def normalize_text(text):
     """แก้รูปแบบรายการที่พิมพ์ผิดชัดเจนในผัง คืน (ข้อความที่แก้แล้ว, [(เดิม, ใหม่)], {รหัส: หมายเหตุ})
     เช่น  C.6306-019410.163.11.49/3B4-28 → C.6306-0194/10.163.11.49/3B4-28   (ขาด /)
           U.6601-2189//3A2-5 → U.6601-2189/-/3A2-5 · M.6805-1046/1B1-35 → M.6805-1046/-/1B1-35 (ไม่มีช่อง IP)
-          2D3--2 → 2D3-2 · 4B4\\-14 → 4B4-14 · /-0.0.0.0/ → /0.0.0.0/ · /ไม่ได้ใช้งาน/ → /-/ (เก็บเป็นหมายเหตุ)"""
+          2D3--2 → 2D3-2 · 4B4\\-14 → 4B4-14 · /-0.0.0.0/ → /0.0.0.0/ · /0/0/0// → /0.0.0.0/ · /ไม่ได้ใช้งาน/ → /-/ (เก็บเป็นหมายเหตุ)"""
     fixes, notes, out = [], {}, []
     for line in text.split('\n'):
         toks = list(TOKEN.finditer(line))
@@ -58,8 +59,8 @@ def normalize_text(text):
         for i, t in enumerate(toks):
             end = toks[i + 1].start() if i + 1 < len(toks) else len(line)
             seg = line[t.start():end]
-            m = re.match(r'(\S+)', seg)
-            raw = m.group(1) if m else seg
+            # รหัสอาจมีช่องว่างหลังจุด (เช่น "WALL. 6409-8003") ให้รวมทั้งรหัสและส่วนที่ติดกันต่อท้าย
+            raw = t.group(0) + re.match(r'\S*', seg[len(t.group(0)):]).group(0)
             fixed = raw
             if not ENTRY.match(raw):
                 f = fixed.replace('\\', '')
@@ -74,6 +75,7 @@ def normalize_text(text):
                 if nm:
                     notes[re.sub(r'^([A-Z]+)\.?', r'\1.', re.sub(r'\s', '', tag))] = f'ในผังระบุ "{nm.group(0)}"'
                     rest = NOTE_WORDS.sub('-', rest)
+                rest = re.sub(r'^/0/0/0/+(?=\d+[A-Z]\d+-)', '/0.0.0.0/', rest)       # /0/0/0// → /0.0.0.0/
                 rest = re.sub(r'/-?(\d{1,3}(?:\.\d{1,3}){3})/', r'/\1/', rest)   # /-0.0.0.0/
                 rest = re.sub(r'//+', '/-/', rest)                               # // → /-/
                 rest = re.sub(r'/-/-/', '/-/', rest)
@@ -277,6 +279,9 @@ def main():
         fx = next((a for _, a, b in fixes if b.startswith(tag + '/') or b.replace(' ', '').startswith(tag + '/')), None)
         if fx:
             desc = (desc + ' · ' if desc else '') + f'แก้รูปแบบจากผัง "{fx}"'
+        if ip.rstrip('.') not in ('-', '0.0.0.0') and not IPV4.match(ip):
+            desc = (desc + ' · ' if desc else '') + f'IP ในผัง "{ip}" ไม่ถูกต้อง (ไม่ได้บันทึก IP)'
+            warnings.append(f'{tag}: IP ในผัง "{ip}" ไม่ถูกต้อง ไม่ได้บันทึก')
         rows.append({
             'asset_tag': tag, 'equipment_name': f'{TYPE_NAMES.get(typ, typ)} จุด {zone}-{pt}', 'type_code': typ, 'criticality': 'MEDIUM',
             'lifecycle_status': 'DEPLOYED', 'location_code': f'{office}-{zone}', 'owner_org_unit_code': orgs[0][0],

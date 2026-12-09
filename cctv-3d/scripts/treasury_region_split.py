@@ -69,6 +69,7 @@ def main():
     ap.add_argument('--out', default='./region')
     ap.add_argument('--skip', default='', help='รหัสอาคารที่ไม่ต้องสร้าง (นำเข้าไว้แล้ว) คั่นด้วย , เช่น KBI')
     ap.add_argument('--width-m', type=float, default=40.0)
+    ap.add_argument('--province', default='', help='จังหวัดของอาคารที่หาจังหวัดจากผังไม่ได้ เช่น กรุงเทพมหานคร (ส่วนกลาง)')
     a = ap.parse_args()
     skip = {x.strip().upper() for x in a.skip.split(',') if x.strip()}
     os.makedirs(a.out, exist_ok=True)
@@ -109,6 +110,8 @@ def main():
     for g in groups:
         if not g['province'] and g['office'] in office_prov:
             g['province'] = office_prov[g['office']]
+        if not g['province'] and a.province:
+            g['province'] = a.province
 
     # รหัสอาคาร: อาคารของสำนักงานธนารักษ์พื้นที่ (รหัส 18…) ได้รหัสหลัก
     by_prov = defaultdict(list)
