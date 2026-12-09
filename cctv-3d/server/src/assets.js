@@ -10,6 +10,7 @@ import { config } from './config.js';
 import { hasPerm, requirePerm } from './auth.js';
 import { createInventoryRouter } from './inventory.js';
 import { createChangeRouter } from './changes.js';
+import { pickThSheet, thToRows, buildThWorkbook, eqToThRow } from './excel-th.js';
 
 // ------------------------------------------------------------------ ค่าคงที่ของโดเมน
 export const LIFECYCLE = ['PLANNED', 'ORDERED', 'RECEIVED', 'IN_STOCK', 'DEPLOYED', 'IN_MAINTENANCE', 'TRANSFERRED', 'RETIRED', 'DISPOSED'];
@@ -370,6 +371,7 @@ function buildSearch(user, query) {
 }
 
 // ------------------------------------------------------------------ Excel
+const MAX_IMPORT_ROWS = 20000;
 const XLSX_COLS = ['asset_tag', 'equipment_name', 'type_code', 'serial_number', 'manufacturer', 'model', 'criticality', 'lifecycle_status',
   'operational_status', 'location_code', 'owner_org_unit_code', 'purchase_date', 'warranty_end_date', 'purchase_cost', 'currency_code',
   'ip', 'mac', 'hostname', 'description', 'point_code', 'pos_floor', 'pos_x_m', 'pos_y_m'];
@@ -501,8 +503,32 @@ export function createAssetRouter() {
     ok(req, res, toApi(out), 201);
   });
 
+  // แบบฟอร์มอัปโหลดภาษาไทย (Pattern) — ไฟล์เปล่าพร้อมตัวอย่าง รายชื่ออาคาร ประเภท และหน่วยงาน
+  r.get('/equipment/template', read, async (req, res) => {
+    const buf = await buildThWorkbook(req.user);
+    res.set({ 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent('แบบฟอร์มอัปโหลดครุภัณฑ์.xlsx')}` }).send(buf);
+  });
+
   r.get('/equipment/export', read, async (req, res) => {
     const { where, params } = buildSearch(req.user, req.query);
+    if (req.query.format === 'th') {
+      // ส่งออกในรูปแบบแบบฟอร์มไทย แก้แล้วอัปโหลดกลับได้
+      const list = (await q(`WITH RECURSIVE sub AS (SELECT location_id, site_id FROM locations WHERE site_id IS NOT NULL
+            UNION ALL SELECT l.location_id, sub.site_id FROM locations l JOIN sub ON l.parent_location_id=sub.location_id WHERE l.site_id IS NULL)
+          SELECT x.*, s.code AS site_code, s.name AS site_name, p.name AS province_name,
+            (SELECT identifier_value FROM equipment_identifiers i WHERE i.equipment_id=x.equipment_id AND i.identifier_type='IP' AND i.is_primary LIMIT 1) AS ip,
+            (SELECT identifier_value FROM equipment_identifiers i WHERE i.equipment_id=x.equipment_id AND i.identifier_type='MAC' AND i.is_primary LIMIT 1) AS mac
+          FROM (${EQ_SELECT} WHERE e.equipment_id IN (SELECT e.equipment_id FROM equipment e
+            JOIN equipment_types t ON t.equipment_type_id=e.equipment_type_id LEFT JOIN locations l ON l.location_id=e.location_id WHERE ${where})) x
+          LEFT JOIN (SELECT DISTINCT ON (location_id) location_id, site_id FROM sub) ls ON ls.location_id=x.location_id
+          LEFT JOIN sites s ON s.id=ls.site_id LEFT JOIN provinces p ON p.id=s.province_id
+          ORDER BY p.sort_order NULLS LAST, s.code, x.point_code, x.asset_tag LIMIT 50000`, params)).rows;
+      const buf = await buildThWorkbook(req.user, list.map(eqToThRow));
+      await audit({ query: q }, req, { action: 'EXPORT', entity: 'Equipment', target: `${list.length} รายการ (แบบฟอร์ม)`, detail: { query: req.query } });
+      return res.set({ 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(`ครุภัณฑ์-${new Date().toISOString().slice(0, 10)}.xlsx`)}` }).send(buf);
+    }
     const rows = (await q(`${EQ_SELECT} WHERE e.equipment_id IN (SELECT e.equipment_id FROM equipment e
         JOIN equipment_types t ON t.equipment_type_id=e.equipment_type_id LEFT JOIN locations l ON l.location_id=e.location_id WHERE ${where})
       ORDER BY e.asset_tag LIMIT 50000`, params)).rows;
@@ -756,7 +782,19 @@ export function createAssetRouter() {
     const wb = new ExcelJS.Workbook();
     try { await wb.xlsx.load(req.file.buffer); } catch { throw bad('VALIDATION_ERROR', 'อ่านไฟล์ Excel ไม่ได้'); }
     const ws = wb.getWorksheet('Equipment');
-    if (!ws) throw bad('TEMPLATE_INVALID', 'ไม่พบชีต "Equipment" — ใช้ไฟล์จาก EXPORT เป็นแม่แบบ');
+    if (!ws) {
+      // แบบฟอร์มภาษาไทย (ชีต "อุปกรณ์" หรือไฟล์ทะเบียนจากผัง)
+      const th = pickThSheet(wb, cellText);
+      if (!th) throw bad('TEMPLATE_INVALID', 'ไม่พบชีต "อุปกรณ์" (แบบฟอร์มภาษาไทย) หรือ "Equipment" — ดาวน์โหลดแบบฟอร์มจากปุ่ม "แบบฟอร์ม Excel"');
+      const conv = await thToRows(th.ws, th.header, cellText, req.user);
+      if (conv.rows.length + conv.preErrors.length > MAX_IMPORT_ROWS) throw bad('TOO_MANY_ROWS', `นำเข้าได้ครั้งละไม่เกิน ${MAX_IMPORT_ROWS.toLocaleString()} แถว`);
+      if (!conv.rows.length && !conv.preErrors.length) throw bad('VALIDATION_ERROR', 'ไม่มีรายการในชีต');
+      if (conv.preErrors.length) {
+        return importResponse(req, res, { ok: false, rows: conv.rows.length + conv.preErrors.length, errorRows: conv.preErrors.length, errors: conv.preErrors.slice(0, 500) });
+      }
+      const summary = await runImport(req, { rows: conv.rows, orgSheet: [], locSheet: conv.locSheet, dryRun, fileName: req.file.originalname });
+      return importResponse(req, res, summary.ok ? { ...summary, sheet: th.ws.name, skipped: conv.skipped } : summary);
+    }
     const header = [];
     ws.getRow(1).eachCell({ includeEmpty: true }, (cell, i) => { header[i] = cellText(cell.value).toLowerCase(); });
     const missing = ['asset_tag', 'equipment_name', 'type_code'].filter((h) => !header.includes(h));
@@ -768,7 +806,7 @@ export function createAssetRouter() {
       row.eachCell({ includeEmpty: true }, (cell, i) => { if (header[i]) o[header[i]] = cellText(cell.value); });
       if (Object.entries(o).some(([key, v]) => key !== '_row' && v !== '')) rows.push(o);
     });
-    if (rows.length > 5000) throw bad('TOO_MANY_ROWS', 'นำเข้าได้ครั้งละไม่เกิน 5,000 แถว');
+    if (rows.length > MAX_IMPORT_ROWS) throw bad('TOO_MANY_ROWS', `นำเข้าได้ครั้งละไม่เกิน ${MAX_IMPORT_ROWS.toLocaleString()} แถว`);
 
     // ชีตเสริม (ไม่บังคับ): OrgUnits และ Locations สร้างหน่วยงาน/สถานที่ที่ยังไม่มีก่อนนำเข้าครุภัณฑ์
     const sheetRows = (name) => {

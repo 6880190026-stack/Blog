@@ -161,7 +161,9 @@ async function equipmentList(h) {
   main(`
     <div class="page-h"><h1>ทะเบียนครุภัณฑ์</h1>
       <div class="actions">
-        <a class="btnlink" id="eqExport" href="api/v1/equipment/export?${esc(params.toString())}" download>EXPORT EXCEL</a>
+        <a class="btnlink" id="eqExport" href="api/v1/equipment/export?${esc(params.toString())}" download title="รูปแบบระบบ (ชีต Equipment หัวคอลัมน์ภาษาอังกฤษ)">EXPORT EXCEL</a>
+        <a class="btnlink" href="api/v1/equipment/export?${esc(new URLSearchParams([...params, ['format', 'th']]).toString())}" download title="ส่งออกรายการตามตัวกรองในรูปแบบแบบฟอร์มภาษาไทย แก้แล้วอัปโหลดกลับได้">ส่งออกแบบฟอร์ม</a>
+        <a class="btnlink" href="api/v1/equipment/template" download title="แบบฟอร์มเปล่าพร้อมวิธีใช้ ตัวอย่าง และรายชื่ออาคาร/ประเภท/หน่วยงาน">แบบฟอร์ม Excel</a>
         ${perm('equipment.write') ? '<button id="eqPlanPdf" class="primary">นำเข้าผัง PDF</button><button id="eqImport">IMPORT EXCEL</button><a class="btnlink primary" href="#/equipment/new">+ ลงทะเบียนครุภัณฑ์</a>' : ''}
       </div></div>
     <form id="eqFilter" class="filters">
@@ -307,8 +309,12 @@ export async function openPlanImport(state0 = null) {
 function openImport() {
   H.showDialog(`<h2>นำเข้าทะเบียนครุภัณฑ์จาก Excel</h2>
     <div class="form">
-      <p class="note">ใช้ไฟล์จากปุ่ม EXPORT EXCEL เป็นแม่แบบ (ชีต "Equipment") · แถวที่ asset_tag ตรงกับที่มีอยู่จะถูกปรับปรุง แถวใหม่จะถูกลงทะเบียน
-        · ระบบตรวจทุกแถวก่อน ถ้ามีข้อผิดพลาดแม้แถวเดียวจะไม่บันทึกอะไรเลย · ห้ามใส่รหัสผ่านอุปกรณ์ในไฟล์</p>
+      <div class="tplbox"><b>รับได้ 2 รูปแบบ</b>
+        <div><a class="btnlink primary" href="api/v1/equipment/template" download>⬇ ดาวน์โหลดแบบฟอร์ม Excel (ภาษาไทย)</a>
+          ชีต "อุปกรณ์" ระบุ รหัสอาคาร + โซน/จุด ไม่ต้องรู้รหัสสถานที่ · ช่องว่าง = ใช้ค่าเดิม · ไฟล์ทะเบียนจากผังส่วนภูมิภาคอัปโหลดได้ทันที</div>
+        <div class="note">หรือไฟล์จากปุ่ม EXPORT EXCEL (ชีต "Equipment" หัวคอลัมน์ภาษาอังกฤษ)</div></div>
+      <p class="note">รหัสครุภัณฑ์ที่ตรงกับที่มีอยู่จะถูกปรับปรุง แถวใหม่จะถูกลงทะเบียน · ระบบตรวจทุกแถวก่อน ถ้ามีข้อผิดพลาดแม้แถวเดียวจะไม่บันทึกอะไรเลย
+        · ครั้งละไม่เกิน 20,000 แถว · ห้ามใส่รหัสผ่านอุปกรณ์ในไฟล์</p>
       <label>ไฟล์ .xlsx <input type="file" id="impFile" accept=".xlsx"></label>
       <label class="toggle"><input type="checkbox" id="impDry" checked> ตรวจอย่างเดียว (ยังไม่บันทึก)</label>
       <div id="impOut"></div>
@@ -323,8 +329,9 @@ function openImport() {
     let html;
     try {
       const r = (await api(`/equipment/import${dry ? '?dryRun=true' : ''}`, { method: 'POST', form: fd })).data;
-      html = dry ? `<div class="alert ok">ตรวจผ่านทั้ง ${r.rows} แถว: ลงทะเบียนใหม่ ${r.toCreate} · ปรับปรุง/ตรวจ ${r.toUpdateOrCheck} — เอาเครื่องหมาย "ตรวจอย่างเดียว" ออกแล้วกดอีกครั้งเพื่อบันทึก</div>`
-        : `<div class="alert ok">นำเข้าแล้ว ${r.rows} แถว: ใหม่ ${r.created} · ปรับปรุง ${r.updated} · ไม่เปลี่ยน ${r.unchanged}</div>`;
+      const extra = `${r.sheet ? ` · ชีต "${esc(r.sheet)}"` : ''}${r.skipped ? ` · ข้าม ${r.skipped} แถวที่ระบุ "ไม่ได้นำเข้า"` : ''}${r.createdLocs ? ` · สร้างสถานที่ (ชั้น/โซน) ${r.createdLocs}` : ''}`;
+      html = dry ? `<div class="alert ok">ตรวจผ่านทั้ง ${r.rows} แถว: ลงทะเบียนใหม่ ${r.toCreate} · ปรับปรุง/ตรวจ ${r.toUpdateOrCheck}${extra} — เอาเครื่องหมาย "ตรวจอย่างเดียว" ออกแล้วกดอีกครั้งเพื่อบันทึก</div>`
+        : `<div class="alert ok">นำเข้าแล้ว ${r.rows} แถว: ใหม่ ${r.created} · ปรับปรุง ${r.updated} · ไม่เปลี่ยน ${r.unchanged}${extra}</div>`;
       if (!dry) { st.ref = null; flash('นำเข้าทะเบียนสำเร็จ'); }
     } catch (e) {
       const rows = e.details?.errors || [];
