@@ -10,6 +10,7 @@ import { config } from './config.js';
 import { hasPerm, requirePerm } from './auth.js';
 import { createInventoryRouter } from './inventory.js';
 import { createChangeRouter } from './changes.js';
+import { createSoftwareRouter } from './software.js';
 import { pickThSheet, thToRows, buildThWorkbook, eqToThRow } from './excel-th.js';
 
 // ------------------------------------------------------------------ ค่าคงที่ของโดเมน
@@ -1374,6 +1375,7 @@ export function createAssetRouter() {
   // คลังอุปกรณ์ และเอกสาร เบิก / ยืม / คืน
   r.use('/change-requests', createChangeRouter({ ok, bad, notFound, conflict, str, uuidField, uuidParam, throwIf, audit, inScope, s, readMaster, checkRefs,
     assertUniqueTag, addIdentifier, writeStatus, transition, transfer, loadEquipment, normIdentifier, eqApi: toApi, TRANSITIONS }));
+  r.use('/software', createSoftwareRouter({ ok, bad, notFound, s, audit, inScope }));
   r.use('/inventory', createInventoryRouter({ ok, ApiError, bad, notFound, conflict, str, oneOf, dateField, uuidField, uuidParam, throwIf, audit, inScope, s }));
 
   r.use((req, res) => res.status(404).json({ error: { code: 'NOT_FOUND', message: 'ไม่พบ API' }, meta: { requestId: req.requestId } }));

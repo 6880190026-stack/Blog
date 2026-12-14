@@ -388,7 +388,7 @@ async function equipmentDetail(id, h) {
   const loc = ref.locs.find((l) => l.locationId === e.locationId);
   const site = (e.locationPath || []).map((p) => ref.locs.find((l) => l.locationId === p.locationId)).reverse().find((l) => l?.siteId);
   const canAudit = perm('audit.read') || perm('equipment.write');
-  const tabs = [['overview', 'ภาพรวม'], ['identifiers', `ตัวระบุ (${e.identifiers.length})`], ['ownership', 'สถานที่และเจ้าของ'], ['history', 'ประวัติสถานะ'],
+  const tabs = [['overview', 'ภาพรวม'], ['identifiers', `ตัวระบุ (${e.identifiers.length})`], ['ownership', 'สถานที่และเจ้าของ'], ['history', 'ประวัติสถานะ'], ['software', 'ซอฟต์แวร์'],
     ...(canAudit ? [['audit', 'Audit']] : [])];
   main(`
     <div class="crumb"><a href="${esc(st.lastList)}">ทะเบียนครุภัณฑ์</a> › ${esc(e.assetTag)}</div>
@@ -462,6 +462,11 @@ async function equipmentDetail(id, h) {
       ${hist.map((x) => { const k = x.domain === 'LIFECYCLE' ? 'lc' : 'op'; return `<tr><td>${fmtDT(x.effectiveAt)}</td><td>${x.domain === 'LIFECYCLE' ? 'Lifecycle' : 'Operational'}</td>
         <td>${x.oldStatus ? badge(k, x.oldStatus) : '–'}</td><td>${badge(k, x.newStatus)}</td><td>${x.source === 'AUTOMATED' ? 'อัตโนมัติ' : 'ผู้ใช้'}</td>
         <td>${esc(x.changedBy)}</td><td class="note">${esc(x.reason)}</td></tr>`; }).join('')}</table></div></section>`;
+  } else if (tab === 'software') {
+    const sw = (await api(`/software?equipmentId=${e.equipmentId}`)).data;
+    swRows = sw;
+    T.innerHTML = `<section class="box">${sw.length ? swTable(sw, { eqCols: false }) : '<div class="note">ยังไม่มีซอฟต์แวร์ที่ผูกกับเครื่องนี้ (นำเข้าได้ที่เมนู ซอฟต์แวร์ / License)</div>'}</section>`;
+    bindSwActions(T, () => route(location.hash, true));
   } else if (tab === 'audit') {
     const rows = (await api(`/equipment/${e.equipmentId}/audit`)).data;
     T.innerHTML = `<section class="box">${auditTable(rows)}</section>`;
@@ -1127,7 +1132,7 @@ async function reqDetail(id) {
 const UUID_RE = '[0-9a-fA-F-]{36}';
 /** คืน true ถ้าเป็นเส้นทางของโมดูลสินทรัพย์ */
 export function isAssetRoute(h) {
-  return h === '' || h === '#' || h === '#/' || /^#\/(equipment|locations|reference|audit|inventory|changes)(\/|\?|$)/.test(h);
+  return h === '' || h === '#' || h === '#/' || /^#\/(equipment|locations|reference|audit|inventory|changes|software)(\/|\?|$)/.test(h);
 }
 export async function route(h, force = false) {
   void force;
@@ -1149,6 +1154,7 @@ export async function route(h, force = false) {
     else if (/^#\/inventory/.test(h)) await inventoryPage(h);
     else if (/^#\/reference/.test(h)) await referencePage(h);
     else if (/^#\/changes/.test(h)) await changesPage(h);
+    else if (/^#\/software/.test(h)) await softwarePage(h);
     else if (/^#\/audit/.test(h)) {
       if (!perm('audit.read') || H.me().province_ids) main('<div class="alert bad">Audit Log รวมดูได้เฉพาะ Central Admin และ Auditor ส่วนกลาง</div>');
       else await auditPage(h);
@@ -1164,6 +1170,7 @@ function renderNav() {
     ['dash', '#/', '▦', 'แดชบอร์ด'],
     ['eq', '#/equipment', '☰', 'ทะเบียนครุภัณฑ์'],
     ['loc', '#/locations', '⌂', 'สถานที่'],
+    ['sw', '#/software', '⧉', 'ซอฟต์แวร์ / License'],
     ['inv', '#/inventory', '▤', 'เบิก-ยืม-คืน'],
     ['chg', '#/changes', '⇄', 'คำขอเปลี่ยนแปลง <span id="navChg" class="cnt" hidden></span>'],
     ['ref', '#/reference', '⚑', 'ข้อมูลอ้างอิง'],
@@ -1214,6 +1221,136 @@ async function changesPage(h) {
   box.querySelectorAll('[data-ok]').forEach((b) => { b.onclick = () => { const n = prompt('บันทึกการอนุมัติ (ไม่บังคับ)', ''); if (n !== null) act(b.dataset.ok, 'approve', { note: n }, 'อนุมัติแล้ว ทะเบียนและผังปรับแล้ว'); }; });
   box.querySelectorAll('[data-no]').forEach((b) => { b.onclick = () => { const n = prompt('เหตุผลที่ไม่อนุมัติ', ''); if (n) act(b.dataset.no, 'reject', { note: n }, 'ไม่อนุมัติ'); }; });
   box.querySelectorAll('[data-cancel]').forEach((b) => { b.onclick = () => { if (confirm('ยกเลิกคำขอนี้?')) act(b.dataset.cancel, 'cancel', {}, 'ยกเลิกแล้ว'); }; });
+}
+
+// ------------------------------------------------------------------ ซอฟต์แวร์ / ใบอนุญาตใช้งาน (ผูกกับเครื่องด้วยเลข Sticker)
+const SW_TH = { INSTALLED: 'ติดตั้งแล้ว', ALLOCATED: 'รอติดตั้ง', REMOVED: 'ถอนการติดตั้ง' };
+function swTable(rows, { eqCols = true } = {}) {
+  const canW = perm('equipment.write');
+  return `<div class="tablewrap"><table class="grid sw"><tr>${eqCols ? '<th>จังหวัด / อาคาร</th><th>หน่วยงาน</th>' : ''}<th>ซอฟต์แวร์</th><th>Sticker</th>
+    ${eqCols ? '<th>เครื่องในทะเบียน</th>' : ''}<th>IP</th><th>บัญชี License</th><th>ผู้ใช้งาน</th><th>ติดตั้ง</th><th>สถานะ</th>${canW ? '<th></th>' : ''}</tr>
+  ${rows.map((x) => `<tr>${eqCols ? `<td>${esc(x.provinceName || '–')}<div class="note">${esc(x.siteCode || '')}</div></td><td>${esc(x.orgUnitName)}</td>` : ''}
+    <td>${esc(x.vendor)} ${esc(x.productName)}<div class="note">${esc(x.category)}</div></td><td class="mono">${esc(x.stickerNo || '–')}</td>
+    ${eqCols ? `<td>${x.equipmentId ? `<a href="#/equipment/${esc(x.equipmentId)}">${esc(x.assetTag)}</a><div class="note">${esc(x.locationName || '')}</div>`
+      : x.stickerNo ? '<span class="badge op-WARNING">ยังไม่ผูกเครื่อง</span>' : '–'}${x.matchNote ? `<div class="note warn">${esc(x.matchNote)}</div>` : ''}</td>` : ''}
+    <td class="mono">${ipv(x.ipAddress)}</td><td class="mono">${esc(x.licenseAccount)}</td>
+    <td>${esc(x.userName || '–')}<div class="note">${esc(x.userPosition)}${x.phone ? ` · ${esc(x.phone)}` : ''}</div></td>
+    <td>${fmtD(x.installedOn)}</td><td><span class="chgst ${x.status === 'INSTALLED' ? 'APPROVED' : x.status === 'ALLOCATED' ? 'PENDING' : 'CANCELLED'}">${SW_TH[x.status]}</span></td>
+    ${canW ? `<td class="acts"><button data-swedit="${esc(x.licenseId)}">แก้ไข</button></td>` : ''}</tr>`).join('')}</table></div>`;
+}
+let swRows = [];
+function bindSwActions(box, reload) {
+  box.querySelectorAll('[data-swedit]').forEach((b) => { b.onclick = () => swEdit(b.dataset.swedit, reload); });
+}
+async function swEdit(id, reload) {
+  let x = swRows.find((r) => r.licenseId === id);
+  if (!x) x = (await api(`/software?limit=5000`)).data.find((r) => r.licenseId === id);
+  if (!x) return;
+  H.showDialog(`<h2>${esc(x.vendor)} ${esc(x.productName)}</h2><div class="form">
+    <p class="note">บัญชี ${esc(x.licenseAccount || '–')} · Sticker ${esc(x.stickerNo || '–')}</p>
+    <label>เลขครุภัณฑ์ของเครื่อง (เช่น C.6302-0311 เว้นว่าง = ไม่ผูก) <input id="swTag" value="${esc(x.assetTag || '')}"></label>
+    <label>สถานะ <select id="swSt">${Object.entries(SW_TH).map(([k, t]) => `<option value="${k}" ${k === x.status ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+    <label>ผู้ใช้งาน <input id="swUser" value="${esc(x.userName)}"></label>
+    <label>ตำแหน่ง <input id="swPos" value="${esc(x.userPosition)}"></label>
+    <label>โทรศัพท์ <input id="swPhone" value="${esc(x.phone)}"></label>
+    <label>IP Address <input id="swIp" value="${esc(x.ipAddress)}"></label>
+    <label>วันที่ติดตั้ง <input type="date" id="swDate" value="${esc(x.installedOn || '')}"></label>
+    <label>หมายเหตุ <input id="swNote" value="${esc(x.note)}"></label>
+    <div id="swErr"></div></div>`, [['del', 'ลบรายการ'], ['save', 'บันทึก']]);
+  H.onDialogClose(async (v) => {
+    try {
+      if (v === 'del') {
+        if (!confirm('ลบรายการซอฟต์แวร์นี้?')) return;
+        await api(`/software/${id}`, { method: 'DELETE' });
+        flash('ลบแล้ว');
+      } else if (v === 'save') {
+        const body = { status: $('swSt').value, userName: $('swUser').value, userPosition: $('swPos').value, phone: $('swPhone').value,
+          ipAddress: $('swIp').value, installedOn: $('swDate').value, note: $('swNote').value };
+        if ($('swTag').value.trim() !== (x.assetTag || '')) body.assetTag = $('swTag').value.trim();
+        await api(`/software/${id}`, { method: 'PATCH', body });
+        flash('บันทึกแล้ว');
+      } else return;
+      reload();
+    } catch (e) { flash(e.message, 'bad'); }
+  });
+}
+async function softwarePage(h) {
+  setNav('sw');
+  const qs = parseHashQuery(h);
+  const params = new URLSearchParams();
+  for (const k of ['q', 'provinceId', 'status', 'linked', 'product']) if (qs.get(k)) params.set(k, qs.get(k));
+  params.set('limit', '2000');
+  const [list, sum] = await Promise.all([api(`/software?${params}`), api(`/software/summary?${new URLSearchParams([...params].filter(([k]) => k !== 'limit' && k !== 'status' && k !== 'linked'))}`)]);
+  swRows = list.data;
+  const provs = H.provinces().filter((p) => !H.me().province_ids || H.me().province_ids.includes(p.id));
+  const tot = sum.data.reduce((a, x) => ({ total: a.total + x.total, installed: a.installed + x.installed, allocated: a.allocated + x.allocated,
+    linked: a.linked + x.linked, unlinked: a.unlinked + x.unlinked }), { total: 0, installed: 0, allocated: 0, linked: 0, unlinked: 0 });
+  const link = (k, v) => { const n = new URLSearchParams(params); n.delete('limit'); if (v) n.set(k, v); else n.delete(k); return `#/software${n.toString() ? `?${n}` : ''}`; };
+  const canW = perm('equipment.write');
+  main(`<div class="page-h"><h1>ซอฟต์แวร์ / ใบอนุญาตใช้งาน (License)</h1>
+      <div class="actions">${canW ? '<button class="primary" id="swImp">IMPORT EXCEL</button><button id="swRe" title="จับคู่รายการที่ยังไม่ผูกเครื่องอีกครั้ง หลังนำเข้าครุภัณฑ์เพิ่ม">จับคู่เครื่องใหม่</button>' : ''}
+        <a class="btnlink" href="api/v1/software/export?${esc(new URLSearchParams([...params].filter(([k]) => k !== 'limit')).toString())}" download>EXPORT EXCEL</a></div></div>
+    <p class="note">ผูกกับเครื่องในทะเบียนครุภัณฑ์ด้วยเลข Sticker ที่ติดเครื่อง (เช่น 6302-0311 → C.6302-0311) · ระบบไม่เก็บรหัสผ่าน</p>
+    <div class="kpis">
+      <a class="kpi" href="${link('status', '')}"><span class="k">ทั้งหมด</span><span class="v">${tot.total}</span></a>
+      <a class="kpi" href="${link('status', 'INSTALLED')}"><span class="k">ติดตั้งแล้ว</span><span class="v">${tot.installed}</span></a>
+      <a class="kpi" href="${link('status', 'ALLOCATED')}"><span class="k">จัดสรรแล้ว รอติดตั้ง</span><span class="v">${tot.allocated}</span></a>
+      <a class="kpi" href="${link('linked', 'true')}"><span class="k">ผูกกับเครื่องแล้ว</span><span class="v">${tot.linked}</span></a>
+      <a class="kpi ${tot.unlinked ? 'warn' : ''}" href="${link('linked', 'false')}"><span class="k">มี Sticker แต่ไม่พบเครื่อง</span><span class="v">${tot.unlinked}</span></a>
+    </div>
+    <div class="filters">
+      <input id="swQ" placeholder="ค้นหา Sticker, เลขครุภัณฑ์, อีเมล, ผู้ใช้, หน่วยงาน, IP" value="${esc(qs.get('q') || '')}">
+      <select id="swProv"><option value="">ทุกจังหวัด</option>${provs.map((p) => `<option value="${p.id}" ${String(p.id) === qs.get('provinceId') ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
+      <select id="swProd"><option value="">ทุกซอฟต์แวร์</option>${sum.data.map((x) => `<option ${x.productName === qs.get('product') ? 'selected' : ''}>${esc(x.productName)}</option>`).join('')}</select>
+      <select id="swStat"><option value="">ทุกสถานะ</option>${Object.entries(SW_TH).map(([k, t]) => `<option value="${k}" ${k === qs.get('status') ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      <select id="swLink"><option value="">ผูก/ไม่ผูกเครื่อง</option><option value="true" ${qs.get('linked') === 'true' ? 'selected' : ''}>ผูกกับเครื่องแล้ว</option>
+        <option value="false" ${qs.get('linked') === 'false' ? 'selected' : ''}>มี Sticker แต่ไม่พบเครื่อง</option></select>
+    </div>
+    <p class="note">แสดง ${list.data.length.toLocaleString()} จาก ${list.meta.total.toLocaleString()} รายการ</p>
+    ${list.data.length ? swTable(list.data) : '<p class="note">ไม่มีรายการ</p>'}`);
+  const go = () => {
+    const n = new URLSearchParams();
+    for (const [k, id] of [['q', 'swQ'], ['provinceId', 'swProv'], ['product', 'swProd'], ['status', 'swStat'], ['linked', 'swLink']]) if ($(id).value.trim()) n.set(k, $(id).value.trim());
+    location.hash = `#/software${n.toString() ? `?${n}` : ''}`;
+  };
+  $('swQ').onkeydown = (e) => { if (e.key === 'Enter') go(); };
+  ['swProv', 'swProd', 'swStat', 'swLink'].forEach((id) => { $(id).onchange = go; });
+  bindSwActions($('assetMain'), () => route(location.hash, true));
+  if ($('swImp')) $('swImp').onclick = () => swImport();
+  if ($('swRe')) $('swRe').onclick = async () => {
+    try { const r = (await api('/software/rematch', { method: 'POST', body: {} })).data; flash(`ตรวจ ${r.checked} รายการ ผูกเครื่องเพิ่ม ${r.linked}`); route(location.hash, true); } catch (e) { flash(e.message, 'bad'); }
+  };
+}
+function swImport(out = '', dry = true) {
+  H.showDialog(`<h2>นำเข้าซอฟต์แวร์ / License จาก Excel</h2><div class="form">
+    <div class="tplbox"><b>รูปแบบไฟล์</b><div>ไฟล์ "รายละเอียดการติดตั้งซอฟต์แวร์" (คอลัมน์ หน่วยงาน · ยี่ห้อ · รุ่น · Sticker No. · IP Address · E-Mail · ผู้ใช้งาน · ตำแหน่ง · วันที่ติดตั้ง · โทรศัพท์)
+      หรือไฟล์จากปุ่ม EXPORT EXCEL · อ่านทุกชีตที่มีหัวตารางนี้</div>
+      <div class="note">ระบบจับคู่เครื่องจาก Sticker No. กับเลขครุภัณฑ์ (6302-0311 → C.6302-0311) · คอลัมน์รหัสผ่านจะไม่ถูกนำเข้า · นำเข้าซ้ำได้ (ปรับปรุงรายการเดิม)</div></div>
+    <label>ไฟล์ .xlsx <input type="file" id="swFile" accept=".xlsx"></label>
+    <label class="toggle"><input type="checkbox" id="swDry" ${dry ? 'checked' : ''}> ตรวจอย่างเดียว (ยังไม่บันทึก)</label>
+    <div id="swOut">${out}</div></div>`, [['run', 'ตรวจ / นำเข้า']]);
+  H.onDialogClose(async (v) => {
+    if (v !== 'run') return;
+    const f = $('swFile').files[0];
+    if (!f) return alert('เลือกไฟล์ก่อน');
+    const d = $('swDry').checked;
+    const fd = new FormData();
+    fd.append('file', f);
+    let html;
+    try {
+      const r = (await api(`/software/import${d ? '?dryRun=true' : ''}`, { method: 'POST', form: fd })).data;
+      html = `<div class="alert ${r.errors.length ? 'warn' : 'ok'}">${d ? 'ตรวจแล้ว' : 'นำเข้าแล้ว'} ${r.rows} แถว (ชีต ${r.sheets.map(esc).join(', ')})
+        ${d ? '' : `· ใหม่ ${r.created} · ปรับปรุง ${r.updated}`}<br>ติดตั้งแล้ว ${r.installed} · รอติดตั้ง ${r.allocated} · ผูกกับเครื่อง ${r.linked} · มี Sticker แต่ไม่พบเครื่อง ${r.unlinked}
+        ${r.ipDiffers ? ` · IP ต่างจากทะเบียน ${r.ipDiffers}` : ''}${r.productFixed ? ` · แก้ชื่อสะกดผิด (Acobat → Acrobat) ${r.productFixed}` : ''}
+        ${r.ignoredColumns.length ? `<br><b>ไม่ได้นำเข้าคอลัมน์รหัสผ่าน:</b> ${r.ignoredColumns.map(esc).join(', ')} — ระบบไม่เก็บรหัสผ่าน` : ''}
+        ${d ? '<br>เอาเครื่องหมาย "ตรวจอย่างเดียว" ออกแล้วกดอีกครั้งเพื่อบันทึก' : ''}</div>
+        ${r.errors.length ? `<b>แถวที่ข้าม ${r.errors.length}</b><div class="scroll"><table class="grid">${r.errors.map((x) => `<tr><td>${esc(x.row)}</td><td>${esc(x.message)}</td></tr>`).join('')}</table></div>` : ''}
+        ${r.unmatched.length ? `<b>ไม่พบเครื่อง ${r.unlinked}</b><div class="scroll"><table class="grid">${r.unmatched.map((x) => `<tr><td>${esc(x.row)}</td><td class="mono">${esc(x.stickerNo)}</td><td>${esc(x.orgUnitName)}</td><td class="note">${esc(x.reason)}</td></tr>`).join('')}</table></div>` : ''}`;
+      if (!d) flash('นำเข้าซอฟต์แวร์สำเร็จ');
+    } catch (e) { html = errorBox(e); }
+    swImport(html, d);
+    if (!d && !html.includes('alert bad')) route(location.hash, true);
+  });
 }
 
 export function mountAssets(helpers) { H = helpers; }

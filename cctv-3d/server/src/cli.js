@@ -15,6 +15,9 @@
 //   node src/cli.js import-batch <prefix ในถัง> [--only KKN,CMI]
 //       อ่าน <prefix>/manifest.json (ผลจาก scripts/treasury_region_split.py) แล้วนำเข้าทุกอาคารตามรายการ
 //       แต่ละอาคารอยู่ที่ <prefix>/<dir>/register.xlsx, F<n>.png อาคารที่ผิดพลาดจะข้ามไปทำอาคารถัดไป และสรุปตอนจบ
+//
+//   node src/cli.js import-software <ไฟล์ .xlsx ในถัง>
+//       นำเข้าทะเบียนซอฟต์แวร์ / License (เหมือนปุ่ม IMPORT EXCEL ในหน้าซอฟต์แวร์) จับคู่เครื่องด้วย Sticker แล้วลบไฟล์ออกจากถัง
 import { pool, migrate, q } from './db.js';
 import { store } from './storage.js';
 import { hashPassword, checkPasswordPolicy } from './auth.js';
@@ -137,13 +140,31 @@ async function importOne({ call }, prefix, { site, provName, name, floors, width
   }
 }
 
+async function importSoftware(key) {
+  if (!key) throw new Error('ระบุไฟล์ในถัง เช่น imports/software.xlsx');
+  const sess = await session();
+  try {
+    const x = await store.get(key);
+    const fd = new FormData();
+    fd.append('file', new Blob([await readAll(x.stream)]), key.split('/').pop());
+    const r = (await sess.call('POST', '/api/v1/software/import', fd)).data;
+    console.log(`นำเข้าซอฟต์แวร์ ${r.rows} แถว (ชีต ${r.sheets.join(', ')}): ใหม่ ${r.created} · ปรับปรุง ${r.updated}`);
+    console.log(`ติดตั้งแล้ว ${r.installed} · รอติดตั้ง ${r.allocated} · ผูกกับเครื่อง ${r.linked} · มี Sticker แต่ไม่พบเครื่อง ${r.unlinked} · IP ต่างจากทะเบียน ${r.ipDiffers}`);
+    if (r.ignoredColumns.length) console.log(`ไม่ได้นำเข้าคอลัมน์รหัสผ่าน: ${r.ignoredColumns.join(', ')}`);
+    for (const e of r.errors) console.log(`ข้าม ${e.row}: ${e.message}`);
+    await store.del(key).catch(() => {});
+    console.log('ลบไฟล์นำเข้าชั่วคราวในถังแล้ว');
+  } finally { sess.close(); }
+}
+
 try {
   await migrate();
   if (cmd === 'create-admin') await createAdmin(rest[0], rest[1]);
   else if (cmd === 'import-plan') await importPlan(rest[0]);
   else if (cmd === 'import-batch') await importBatch(rest[0]);
   else if (cmd === 'disable-user') await disableUser(rest[0]);
-  else die('คำสั่งที่มี: create-admin, disable-user, import-plan, import-batch');
+  else if (cmd === 'import-software') await importSoftware(rest[0]);
+  else die('คำสั่งที่มี: create-admin, disable-user, import-plan, import-batch, import-software');
 } catch (e) {
   die(e.message);
 } finally {
