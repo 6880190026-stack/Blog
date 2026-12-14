@@ -20,7 +20,7 @@ import { isCentralAdmin } from './changes.js';
 
 export const SW_STATUS = { INSTALLED: 'ติดตั้งแล้ว', ALLOCATED: 'จัดสรรแล้ว รอติดตั้ง', REMOVED: 'ถอนการติดตั้ง' };
 /** ประเภทเครื่องที่ติดตั้งซอฟต์แวร์ได้ (ใช้เลือกเมื่อเลขเดียวกันตรงกับหลายประเภท เช่น C.6302-0311 กับ M.6302-0311) */
-const HOST_TYPES = ['C', 'NB', 'AIO', 'TB', 'SE', 'TS', 'PP'];
+const HOST_TYPES = ['C', 'NB', 'AIO', 'MAC', 'TB', 'SE', 'TS', 'PP'];
 const MAX_ROWS = 20000;
 
 // ------------------------------------------------------------------ อ่านไฟล์

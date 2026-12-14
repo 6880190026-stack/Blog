@@ -33,7 +33,7 @@ TYPE_NAMES = {
     'DP': 'เครื่องพิมพ์ดอทเมตริกซ์', 'PB': 'เครื่องพิมพ์สมุดคู่ฝาก', 'PT': 'เครื่องพิมพ์บาร์โค้ด', 'PO': 'พล็อตเตอร์', 'SC': 'สแกนเนอร์',
     'COPY': 'เครื่องถ่ายเอกสาร', 'PJ': 'โปรเจคเตอร์', 'SB': 'Smart Board', 'U': 'UPS',
     'AC': 'Access Control', 'FH': 'Firewall', 'FO': 'Firewall', 'RO': 'Router', 'EX': 'External Disk', 'RAD': 'หน่วยความจำ RAM',
-    'B': 'หน่วยความจำ RAM', 'PD': 'เครื่องพิมพ์', 'W': 'UPS', 'TE': 'อุปกรณ์ TE (ยังไม่ทราบชนิด)',
+    'B': 'หน่วยความจำ RAM', 'PD': 'เครื่องพิมพ์', 'W': 'UPS', 'TE': 'อุปกรณ์ TE (ยังไม่ทราบชนิด)', 'MAC': 'คอมพิวเตอร์ Mac', 'CON': 'อุปกรณ์ CON (ยังไม่ทราบชนิด)',
     'SL': 'ชุดไฟเวที (Stage Lighting)', 'VW': 'Video Wall', 'VP': 'Video Processor', 'VDO': 'อุปกรณ์วิดีโอ (VDO)',
     'AP': 'Access Point', 'FW': 'Firewall', 'CAM': 'กล้อง', 'CCTV': 'กล้อง CCTV', 'NVR': 'NVR / DVR', 'TV': 'โทรทัศน์',
 }
@@ -136,6 +136,10 @@ def main():
     ap.add_argument('--width-m', type=float, default=40.0, help='ความกว้างจริงของผังที่ตัดแล้ว (เมตร) ใช้แปลงตำแหน่งจุด')
     ap.add_argument('--dpi', type=int, default=150)
     ap.add_argument('--out', default='.')
+    ap.add_argument('--sections', action='store_true',
+                    help='อาคารที่ชั้นเดียวมีหลายแผ่นผัง (แยกส่วนงาน / ผังขยาย / ผังรวม): รายการในหน้าตารางผูกกับหน้าผังก่อนหน้า '
+                         'แต่ละแผ่นผังเป็นหนึ่งระดับในผัง 3 มิติ เรียงชั้น 1..N ต่อเนื่อง ตั้งชื่อตามหัวผัง และเขียน <office>-levels.json')
+    ap.add_argument('--page-sections', default='', help='JSON {"<หน้าแรก>": "<ชื่อส่วน>"} ชื่อส่วนงานของหน้าตั้งแต่หน้านั้นไป (ใช้กับ --sections)')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     office = a.office.upper()
@@ -154,11 +158,16 @@ def main():
     office_name = names[0] if names else building
     orgs = list(zip(codes, names)) if codes and len(codes) == len(names) else ([(f'{office}-ORG', office_name)])
 
+    import json
+    sec_start = sorted((int(k), v) for k, v in (json.loads(a.page_sections) if a.page_sections else {}).items())
+    section_of = lambda n: next((v for k, v in reversed(sec_start) if k <= n), '')
     plan_pages = []      # [{'page', 'floor', 'crop', 'zones', 'points'}]
     entries, fixes, page_notes = [], [], {}
     for n, w, h, words in pages:
-        fm = re.search(r'สถานที่\s*:[^\n]*?ชั้น\s*(\d+)', texts[n])
-        floor = int(fm.group(1)) if fm else None
+        fm = re.search(r'สถานที่\s*:[^\n]*?ชั้น\s*(\d+|ใต้ดิน)', texts[n])
+        floor = (0 if fm.group(1) == 'ใต้ดิน' else int(fm.group(1))) if fm else None
+        lm = re.search(r'สถานที่[ \t]*:[^\n]*?ชั้น[ \t]*(?:\d+|ใต้ดิน)[ \t]*([^\n]*)', texts[n])
+        page_label = re.sub(r'^[\s/]+|[()]', '', lm.group(1)).strip() if lm else ''
         texts[n], fx, nt = normalize_text(texts[n])
         fixes.extend((n, a, b) for a, b in fx)
         page_notes.update(nt)
@@ -167,17 +176,23 @@ def main():
         # กรอบชื่อเรื่องเริ่มที่คำว่า "สถานที่" ตัดส่วนนั้นออก
         title_y = min([y0 for t, x0, y0, x1, y1 in words if t.startswith('สถานที่')] or [h * 0.78])
         crop = (12.0, 12.0, w - 12.0, title_y - 8.0)
-        plan_nums = [t for t, x0, y0, x1, y1 in words if re.fullmatch(r'\d{1,3}', t) and (y1 - y0) >= 10.5 and crop[1] <= y0 <= crop[3]]
+        plan_nums = [t for t, x0, y0, x1, y1 in words if re.fullmatch(r'\d{1,3}', t) and (y1 - y0) >= 6 and crop[1] <= y0 <= crop[3]]
+        if floor is None and zones and not found:
+            # หน้าผังที่ไม่มีบรรทัด "สถานที่ ... ชั้น N" ใช้เลขชั้นจากป้ายโซนส่วนใหญ่ (4A1 → ชั้น 4)
+            floor = Counter(int(ZONE.match(z[0]).group(1)) for z in zones).most_common(1)[0][0]
         if found:
             entries.extend(found)
         elif (zones or plan_nums) and floor is not None:
-            # เลขจุดเป็นตัวเลขขนาดเดียวกันทั้งหน้า ขนาดต่างกันในแต่ละแบบ (11–47 pt) → ใช้ขนาดที่พบบ่อยที่สุดของหน้านั้น
+            # เลขจุดเป็นตัวเลขขนาดเดียวกันทั้งหน้า ขนาดต่างกันในแต่ละแบบ (8–47 pt) → ใช้ขนาดที่พบบ่อยที่สุดของหน้านั้น
+            # และตัดตัวเลขที่ใหญ่กว่ามาก (เลขกริดคอลัมน์ 1–6 ขอบผัง) ออก
             nums = [(t, x0, y0, x1, y1) for t, x0, y0, x1, y1 in words
-                    if re.fullmatch(r'\d{1,3}', t) and (y1 - y0) >= 10.5 and crop[1] <= y0 <= crop[3]]
+                    if re.fullmatch(r'\d{1,3}', t) and (y1 - y0) >= 6 and crop[1] <= y0 <= crop[3]]
             mode = Counter(round(y1 - y0) for _, _, y0, _, y1 in nums).most_common(1)
             size = mode[0][0] if mode else 15
-            big = [(int(t), (x0 + x1) / 2, (y0 + y1) / 2) for t, x0, y0, x1, y1 in nums if (y1 - y0) >= size * 0.85]
-            plan_pages.append({'page': n, 'floor': floor, 'crop': crop, 'zones': zones, 'points': big})
+            big = [(int(t), (x0 + x1) / 2, (y0 + y1) / 2) for t, x0, y0, x1, y1 in nums if size * 0.85 <= (y1 - y0) <= size * 1.12]
+            sec = section_of(n)
+            label = ' · '.join(x for x in (sec, page_label) if x)
+            plan_pages.append({'page': n, 'floor': floor, 'crop': crop, 'zones': zones, 'points': big, 'label': label})
 
     if not entries:
         sys.exit('ไม่พบรายการครุภัณฑ์ในรูปแบบ <ประเภท>.<เลข>/<IP>/<โซน>-<จุด>')
@@ -210,6 +225,81 @@ def main():
         n = int(ZONE.match(zone).group(1))
         return n if n in floors else (next(iter(floors)) if len(floors) == 1 else n)
 
+    entry_level = {}       # index ของ entries → ระดับที่แสดง (โหมด --sections)
+    level_names = {}
+    zone_code = lambda z, lv=None: f'{office}-{z}'
+    if a.sections and floors:
+        # ระดับ = แผ่นผัง เรียงตามชั้นจริงแล้วตามหน้า → 1..N
+        order = sorted(floors.items(), key=lambda kv: (kv[1]['floor'], kv[1]['page']))
+        # หน้าผังชุดล่าสุดก่อนหน้าตาราง (ผังหลัก + ผังขยาย ที่อยู่ติดกันก่อนหน้ารายการ)
+        plan_set = {p['page'] for p in plan_pages}
+        list_pages = sorted({pg for _, pg in entries})
+        plan_by_page = {p['page']: p for p in plan_pages}
+        block_of = {}
+        for pg in list_pages:
+            # ผังหน้าล่าสุดก่อนหน้านี้ แล้วย้อนรวมหน้าผังที่ติดกัน (ผังหลัก ผังขยาย 1, 2 …) ตารางหลายหน้าต่อกันใช้ชุดผังเดียวกัน
+            last = max([q for q in plan_set if q < pg] or [0])
+            blk, q = [], last
+            while q in plan_set:
+                blk.insert(0, plan_by_page[q])
+                q -= 1
+            block_of[pg] = blk
+        new_floors, lv_of_page = {}, {}
+        for i, (_, info) in enumerate(order, 1):
+            new_floors[i] = info
+            lv_of_page[info['page']] = i
+        floors = new_floors
+        first_of_floor = {}
+        for lv, info in floors.items():
+            first_of_floor.setdefault(info['floor'], lv)
+        def level_for(e_i, zone):
+            pg, pt = entries[e_i][1], int(entries[e_i][0][4])
+            zf = int(ZONE.match(zone).group(1))
+            block = block_of.get(pg, [])
+            has_zone = [p for p in block if zone in {z[0] for z in p['zones']}]
+            # ผังที่มีทั้งป้ายโซนและเลขจุดนี้ (ไม่ซ้ำ) ก่อน แล้วจึงผังที่มีป้ายโซน (เรียงผังหลักก่อนผังขยาย)
+            for p in has_zone:
+                if sum(1 for q in p['points'] if q[0] == pt) == 1:
+                    return lv_of_page[p['page']]
+            if has_zone:
+                return lv_of_page[has_zone[0]['page']]
+            same_floor = [p for p in block if p['floor'] == zf]
+            if same_floor:
+                return lv_of_page[same_floor[0]['page']]
+            cand = [lv for lv, info in floors.items() if zone in {z[0] for z in info['zones']}]
+            if cand:
+                return cand[0]
+            return first_of_floor.get(zf, next(iter(floors)))
+        firsts, seen_t = set(), set()
+        for e_i, ((typ, num, ip, zone, pt), _) in enumerate(entries):
+            entry_level[e_i] = level_for(e_i, zone)
+            if f'{typ}.{num}' not in seen_t:
+                seen_t.add(f'{typ}.{num}')
+                firsts.add(e_i)
+        # ระดับเสริม (ผังขยาย / แผ่นซ้ำของส่วนงาน) ที่ไม่มีครุภัณฑ์อยู่เลย ตัดออก แล้วเรียงเลขใหม่ (นับเฉพาะรายการแรกของแต่ละรหัส)
+        used = {entry_level[i] for i in firsts} | set(first_of_floor.values())
+        keep = [lv for lv in sorted(floors) if lv in used]
+        remap = {lv: i for i, lv in enumerate(keep, 1)}
+        dropped = [floors[lv] for lv in floors if lv not in remap]
+        for d in dropped:
+            notes.append(f'ผังหน้า {d["page"]} ({d["label"] or "ชั้น " + str(d["floor"])}) ไม่มีครุภัณฑ์ที่อ้างถึง ไม่ได้สร้างเป็นระดับแยก')
+        floors = {remap[lv]: info for lv, info in floors.items() if lv in remap}
+        entry_level = {k: remap.get(v, 1) for k, v in entry_level.items()}
+        # หนึ่งชั้นจริงหนึ่งแผ่นผัง และไม่มีชั้นใต้ดิน → ใช้เลขชั้นจริง (ชั้น 1 ไม่มีผังก็เว้นไว้) ผังเดิมของอาคารจะไม่เลื่อนชั้น
+        real = [info['floor'] for info in floors.values()]
+        if min(real) >= 1 and len(set(real)) == len(real):
+            to_real = {lv: info['floor'] for lv, info in floors.items()}
+            floors = {to_real[lv]: info for lv, info in floors.items()}
+            entry_level = {k: to_real[v] for k, v in entry_level.items()}
+        for lv, info in floors.items():
+            base = 'ชั้นใต้ดิน' if info['floor'] == 0 else f'ชั้น {info["floor"]}'
+            level_names[lv] = f'{base} · {info["label"]}' if info['label'] else base
+        # โซนชื่อเดียวกันในคนละแผ่นผัง (คนละส่วนของอาคาร) แยกรหัสสถานที่
+        zone_levels = defaultdict(set)
+        for e_i in firsts:
+            zone_levels[entries[e_i][0][3]].add(entry_level[e_i])
+        zone_code = lambda z, lv=None: f'{office}-{z}' if len(zone_levels.get(z, ())) <= 1 or lv is None else f'{office}-L{lv}-{z}'
+
     # ภาพผังรายชั้น
     scale = a.dpi / 72.0
     floor_dims = {}
@@ -235,7 +325,7 @@ def main():
             approx = False
         else:
             zl = [z for z in info['zones'] if z[0] == zone]
-            if len(zl) != 1:
+            if not zl or (len(zl) > 1 and not a.sections):
                 return None
             _, a, b, c, d = zl[0]
             cx, cy, approx = (a + c) / 2, (b + d) / 2, True
@@ -247,10 +337,22 @@ def main():
     locations = [(site_code, office_name, 'SITE', '', a.province, '', ''), (bld_code, building, 'BUILDING', site_code, '', a.site_code, '')]
     used_zones = sorted({g[3] for g, _ in entries} | {z[0] for info in floors.values() for z in info['zones']},
                         key=lambda z: (int(ZONE.match(z).group(1)), z))
-    for f in sorted({int(ZONE.match(z).group(1)) for z in used_zones} | set(floors)):
-        locations.append((f'{office}-F{f}', f'{building} ชั้น {f}', 'FLOOR', bld_code, '', '', ''))
-    for z in used_zones:
-        locations.append((f'{office}-{z}', f'โซน {z}', 'ROOM', f'{office}-F{int(ZONE.match(z).group(1))}', '', '', ''))
+    if a.sections and floors:
+        for lv in sorted(floors):
+            locations.append((f'{office}-F{lv}', f'{building} {level_names[lv]}', 'FLOOR', bld_code, '', '', ''))
+        made = set()
+        for e_i in sorted(firsts):
+            zone, lv = entries[e_i][0][3], entry_level[e_i]
+            code = zone_code(zone, lv)
+            if code not in made:
+                made.add(code)
+                sec = f' · {floors[lv]["label"]}' if code != f'{office}-{zone}' and floors[lv]['label'] else ''
+                locations.append((code, f'โซน {zone}{sec}', 'ROOM', f'{office}-F{lv}', '', '', ''))
+    else:
+        for f in sorted({int(ZONE.match(z).group(1)) for z in used_zones} | set(floors)):
+            locations.append((f'{office}-F{f}', f'{building} ชั้น {f}', 'FLOOR', bld_code, '', '', ''))
+        for z in used_zones:
+            locations.append((f'{office}-{z}', f'โซน {z}', 'ROOM', f'{office}-F{int(ZONE.match(z).group(1))}', '', '', ''))
 
     # ครุภัณฑ์
     by_point = defaultdict(list)
@@ -258,13 +360,13 @@ def main():
         by_point[(zone, int(pt))].append(f'{typ}.{num}')
     rows, warnings, seen = [], [], set()
     approx_n = [0]
-    for (typ, num, ip, zone, pt), page in entries:
+    for e_i, ((typ, num, ip, zone, pt), page) in enumerate(entries):
         tag = f'{typ}.{num}'
         if tag in seen:
             warnings.append(f'รหัสซ้ำ {tag} (หน้า {page}) ข้าม')
             continue
         seen.add(tag)
-        floor = display_floor(zone)
+        floor = entry_level[e_i] if a.sections and floors else display_floor(zone)
         p = pos(floor, int(pt), zone)
         if p is None:
             warnings.append(f'{tag}: ไม่พบเลขจุด {pt} บนผังชั้น {floor} — ไม่ใส่ตำแหน่ง')
@@ -284,7 +386,7 @@ def main():
             warnings.append(f'{tag}: IP ในผัง "{ip}" ไม่ถูกต้อง ไม่ได้บันทึก')
         rows.append({
             'asset_tag': tag, 'equipment_name': f'{TYPE_NAMES.get(typ, typ)} จุด {zone}-{pt}', 'type_code': typ, 'criticality': 'MEDIUM',
-            'lifecycle_status': 'DEPLOYED', 'location_code': f'{office}-{zone}', 'owner_org_unit_code': orgs[0][0],
+            'lifecycle_status': 'DEPLOYED', 'location_code': zone_code(zone, floor if a.sections else None), 'owner_org_unit_code': orgs[0][0],
             'ip': ip if IPV4.match(ip) and ip != '0.0.0.0' else '', 'description': desc, 'point_code': f'{zone}-{pt}',
             'pos_floor': floor if p else '', 'pos_x_m': p[0] if p else '', 'pos_y_m': p[1] if p else '',
         })
@@ -315,6 +417,10 @@ def main():
                         'currency_code', 'ip', 'mac', 'hostname', 'description', 'point_code', 'pos_floor', 'pos_x_m', 'pos_y_m'], rows)
     out = os.path.join(a.out, f'{office}-register.xlsx')
     wb.save(out)
+    if a.sections:
+        with open(os.path.join(a.out, f'{office}-levels.json'), 'w') as fh:
+            json.dump([{'level': lv, 'name': level_names.get(lv, f'ชั้น {lv}'), 'floor': floors[lv]['floor'], 'page': floors[lv]['page'],
+                        'width': floor_dims[lv][0], 'depth': floor_dims[lv][1]} for lv in sorted(floors)], fh, ensure_ascii=False, indent=1)
 
     print(f'สำนักงาน: {office_name} · อาคาร: {building}')
     print(f'หน่วยงาน {len(orgs)} · สถานที่ {len(locations)} · ครุภัณฑ์ {len(rows)} รายการ · จุดติดตั้ง {len(by_point)} จุด')

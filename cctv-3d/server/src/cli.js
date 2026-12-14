@@ -18,6 +18,9 @@
 //
 //   node src/cli.js import-software <ไฟล์ .xlsx ในถัง>
 //       นำเข้าทะเบียนซอฟต์แวร์ / License (เหมือนปุ่ม IMPORT EXCEL ในหน้าซอฟต์แวร์) จับคู่เครื่องด้วย Sticker แล้วลบไฟล์ออกจากถัง
+//
+//   node src/cli.js software-rematch
+//       จับคู่ซอฟต์แวร์ที่ยังไม่ผูกเครื่องอีกครั้ง (หลังนำเข้าผังอาคารเพิ่ม)
 import { pool, migrate, q } from './db.js';
 import { store } from './storage.js';
 import { hashPassword, checkPasswordPolicy } from './auth.js';
@@ -75,7 +78,7 @@ async function importBatch(prefix) {
     for (const [i, b] of list.entries()) {
       console.log(`\n[${i + 1}/${list.length}] ${b.code} · ${b.province} · ${b.name}`);
       try {
-        await importOne(api, `${prefix}/${b.dir}`, { site: b.code, provName: b.province, name: b.name, floors: b.floors, width: b.width, depth: b.depth });
+        await importOne(api, `${prefix}/${b.dir}`, { site: b.code, provName: b.province, name: b.name, floors: b.floors, width: b.width, depth: b.depth, levels: b.levels });
       } catch (e) { failed.push(b.code); console.error(`  ผิดพลาด: ${e.message.slice(0, 1500)}`); }
     }
   } finally { api.close(); }
@@ -111,7 +114,7 @@ async function session() {
   return { call, close: () => server.close() };
 }
 
-async function importOne({ call }, prefix, { site, provName, name, floors, width, depth }) {
+async function importOne({ call }, prefix, { site, provName, name, floors, width, depth, levels }) {
   {
     const provs = await call('GET', '/api/provinces');
     const prov = provs.find((p) => p.name === provName);
@@ -122,6 +125,20 @@ async function importOne({ call }, prefix, { site, provName, name, floors, width
       s = await call('POST', '/api/sites', { province_id: prov.id, code: site, name, floors, width_m: width, depth_m: depth });
       console.log(`สร้างอาคาร ${site} (${floors} ชั้น ${width}×${depth} m)`);
     } else console.log(`ใช้อาคาร ${site} ที่มีอยู่ (id ${s.id})`);
+    if (Array.isArray(levels) && levels.length) {
+      // ชื่อและขนาดแต่ละระดับ (เช่น "ชั้นใต้ดิน", "ชั้น 1 · ส่วนดวงตรา") ตามผัง จำนวนชั้นเท่ากับ floors
+      const cur = await call('GET', `/api/sites/${s.id}`);
+      const reg = cur.register;
+      const byFloor = new Map(levels.map((l) => [l.floor, l]));
+      const old = new Map((reg.floors || []).map((f) => [f.floor, f]));
+      reg.floors = Array.from({ length: floors }, (_, i) => {
+        const f = i + 1, l = byFloor.get(f), o = old.get(f) || {};
+        return { ...o, floor: f, name: l?.name || o.name || `ชั้น ${f}`, plan_file: o.plan_file || `F${f}`,
+          width_m: l?.width_m ?? o.width_m ?? width, depth_m: l?.depth_m ?? o.depth_m ?? depth, elevation_m: o.elevation_m ?? (f - 1) * 4 };
+      });
+      await call('PUT', `/api/sites/${s.id}/register`, { base_version: cur.version, register: reg });
+      console.log(`ตั้งชื่อ/ขนาด ${floors} ระดับ: ${levels.map((l) => l.name).join(', ')}`);
+    }
     for (let f = 1; f <= floors; f++) {
       const obj = await store.get(`${prefix}/F${f}.png`).catch(() => null);
       if (!obj) { console.log(`ชั้น ${f}: ไม่มีไฟล์ผัง ข้าม`); continue; }
@@ -164,7 +181,11 @@ try {
   else if (cmd === 'import-batch') await importBatch(rest[0]);
   else if (cmd === 'disable-user') await disableUser(rest[0]);
   else if (cmd === 'import-software') await importSoftware(rest[0]);
-  else die('คำสั่งที่มี: create-admin, disable-user, import-plan, import-batch, import-software');
+  else if (cmd === 'software-rematch') {
+    const sess = await session();
+    try { const r = (await sess.call('POST', '/api/v1/software/rematch', {})).data; console.log(`จับคู่ซอฟต์แวร์กับเครื่องใหม่: ตรวจ ${r.checked} รายการ ผูกเพิ่ม ${r.linked}`); } finally { sess.close(); }
+  }
+  else die('คำสั่งที่มี: create-admin, disable-user, import-plan, import-batch, import-software, software-rematch');
 } catch (e) {
   die(e.message);
 } finally {
