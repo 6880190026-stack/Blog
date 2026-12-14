@@ -142,9 +142,10 @@ export async function loadMatchContext(c) {
       (SELECT identifier_value FROM equipment_identifiers i WHERE i.equipment_id=e.equipment_id AND i.identifier_type='IP' ORDER BY is_primary DESC LIMIT 1) AS ip
     FROM equipment e JOIN equipment_types t ON t.equipment_type_id=e.equipment_type_id LEFT JOIN locations l ON l.location_id=e.location_id
     WHERE e.lifecycle_status <> 'DISPOSED'`)).rows;
-  const byTag = new Map(), bySuffix = new Map();
+  const byTag = new Map(), bySuffix = new Map(), byIp = new Map();
   for (const e of eqs) {
     byTag.set(e.asset_tag.toLowerCase(), e);
+    if (e.ip && HOST_TYPES.includes(e.type_code)) byIp.set(e.ip, e);
     const sfx = tagSuffix(e.asset_tag);
     if (sfx) { if (!bySuffix.has(sfx)) bySuffix.set(sfx, []); bySuffix.get(sfx).push(e); }
   }
@@ -155,7 +156,20 @@ export async function loadMatchContext(c) {
   const siteByCode = new Map(sites.map((s) => [s.code.toUpperCase(), s]));
   const siteById = new Map(sites.map((s) => [s.id, s]));
   const provs = (await c.query('SELECT id, name FROM provinces')).rows.sort((a, b) => b.name.length - a.name.length);
-  return { byTag, bySuffix, siteOfLoc, siteByCode, siteById, provs };
+  return { byTag, bySuffix, byIp, siteOfLoc, siteByCode, siteById, provs };
+}
+
+/** ระยะแก้ไขของตัวเลข (Damerau–Levenshtein แบบสลับหลักติดกันนับ 1) เช่น 6610-0115 กับ 6601-0115 = 1 */
+export function digitDistance(a, b) {
+  const x = String(a).replace(/\D/g, ''), y = String(b).replace(/\D/g, '');
+  const d = Array.from({ length: x.length + 1 }, (_, i) => Array.from({ length: y.length + 1 }, (_, j) => (i ? (j ? 0 : i) : j)));
+  for (let i = 1; i <= x.length; i++) {
+    for (let j = 1; j <= y.length; j++) {
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (x[i - 1] === y[j - 1] ? 0 : 1));
+      if (i > 1 && j > 1 && x[i - 1] === y[j - 2] && x[i - 2] === y[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
+  }
+  return d[x.length][y.length];
 }
 
 /** หาเครื่องจากเลข Sticker (หรือรหัสครุภัณฑ์เต็ม) คืน { eq, note } */
@@ -168,7 +182,16 @@ export function matchEquipment(ctx, sticker, ip, assetTag) {
   const full = ctx.byTag.get(sticker.toLowerCase());
   if (full) return { eq: full, note: '' };
   const cands = ctx.bySuffix.get(tagSuffix(sticker) || sticker.toLowerCase()) || [];
-  if (!cands.length) return { eq: null, note: `ไม่พบเครื่องเลข ${sticker} ในทะเบียนครุภัณฑ์` };
+  if (!cands.length) {
+    // เลข Sticker พิมพ์ผิด (สลับหลัก / ผิด 1–2 หลัก) แต่ IP ตรงกับคอมพิวเตอร์เครื่องหนึ่ง → ผูกเครื่องนั้นพร้อมหมายเหตุ
+    const byIp = ip ? ctx.byIp?.get(ip) : null;
+    if (byIp) {
+      const d = digitDistance(sticker, tagSuffix(byIp.asset_tag) || '');
+      if (d <= 2) return { eq: byIp, note: `จับคู่จาก IP ${ip}: เลข Sticker ในไฟล์ ${sticker} ต่างจากเลขครุภัณฑ์ ${byIp.asset_tag} ${d} หลัก (คาดว่าพิมพ์ผิด) ตรวจสอบ` };
+      return { eq: null, note: `ไม่พบเครื่องเลข ${sticker} ในทะเบียนครุภัณฑ์ · IP ${ip} ตรงกับ ${byIp.asset_tag} แต่เลขต่างกันมาก ตรวจสอบแล้วผูกเอง` };
+    }
+    return { eq: null, note: `ไม่พบเครื่องเลข ${sticker} ในทะเบียนครุภัณฑ์` };
+  }
   const hosts = cands.filter((e) => HOST_TYPES.includes(e.type_code));
   const pool = hosts.length ? hosts : cands;
   if (pool.length === 1) {

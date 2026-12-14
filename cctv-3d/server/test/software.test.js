@@ -209,6 +209,17 @@ if (!process.env.TEST_DATABASE_URL) {
     // ผูกเครื่องที่แก้เองต้องคงอยู่ (ไฟล์ส่งออกมีเลขครุภัณฑ์ในระบบ)
     assert.equal((await admin.call('GET', `${V}/software?q=KBI-SW-010`)).body.data[0].assetTag, 'NB.6601-0001');
   });
+
+  test('จับคู่จาก IP เมื่อเลข Sticker พิมพ์ผิดเล็กน้อย / แนะนำเมื่อเลขต่างกันมาก', async () => {
+    await ref.mk('C.6601-0115', 'C', '192.168.2.178');   // ไฟล์เขียน 6610-0115 (สลับหลัก)
+    const r = (await admin.call('POST', `${V}/software/rematch`, {})).body.data;
+    assert.equal(r.linked, 1);
+    const x = (await admin.call('GET', `${V}/software?q=SECRETARY-SW-012`)).body.data[0];
+    assert.equal(x.assetTag, 'C.6601-0115');
+    assert.match(x.matchNote, /จับคู่จาก IP/);
+    const v = (await viewer.call('GET', `${V}/software?limit=100`)).body.data.find((y) => y.licenseId === x.licenseId);
+    assert.ok(!/192\.168/.test(v.matchNote), 'ผู้ใช้อื่นไม่เห็น IP ในหมายเหตุ');
+  });
 }
 
 // ประกาศท้ายไฟล์: ให้ import ของ software.js เกิดหลังตั้งค่า env ทั้งหมดแล้ว
@@ -220,4 +231,12 @@ test('อ่านวันที่ภาษาไทย / พ.ศ.', async () 
   assert.equal(parseThaiDate('2026-06-15'), '2026-06-15');
   assert.equal(parseThaiDate(''), null);
   assert.equal(parseThaiDate('31 กุมภาพันธ์ 2569'), undefined);
+});
+
+test('ระยะตัวเลขของเลขครุภัณฑ์ (สลับหลัก = 1)', async () => {
+  const { digitDistance } = await import('../src/software.js');
+  assert.equal(digitDistance('6610-0115', '6601-0115'), 1);
+  assert.equal(digitDistance('6602-0148', '6602-0184'), 1);
+  assert.equal(digitDistance('6307-0576', '6302-0576'), 1);
+  assert.ok(digitDistance('6601-0503', '6306-0340') > 2);
 });
