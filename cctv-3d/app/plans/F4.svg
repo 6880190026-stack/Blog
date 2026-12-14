@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="600" viewBox="0 0 1200 600" font-family="sans-serif">
+<rect x="2" y="2" width="1196.0" height="596.0" fill="none" stroke="#6cc4ff" stroke-width="5"/>
+<rect x="0" y="0" width="280" height="260" fill="none" stroke="#6cc4ff" stroke-width="3"/>
+<line x1="40" y1="260" x2="72.0" y2="260" stroke="#0b1220" stroke-width="5"/>
+<text x="140.0" y="130.0" fill="#6cc4ff" font-size="22" text-anchor="middle" dominant-baseline="middle" opacity="0.9">ห้องผู้บริหาร</text>
+<rect x="280" y="0" width="320" height="260" fill="none" stroke="#6cc4ff" stroke-width="3"/>
+<line x1="320" y1="260" x2="352.0" y2="260" stroke="#0b1220" stroke-width="5"/>
+<text x="440.0" y="130.0" fill="#6cc4ff" font-size="22" text-anchor="middle" dominant-baseline="middle" opacity="0.9">ห้องประชุมผู้บริหาร</text>
+<rect x="600" y="0" width="320" height="260" fill="none" stroke="#6cc4ff" stroke-width="3"/>
+<line x1="640" y1="260" x2="672.0" y2="260" stroke="#0b1220" stroke-width="5"/>
+<text x="760.0" y="130.0" fill="#6cc4ff" font-size="22" text-anchor="middle" dominant-baseline="middle" opacity="0.9">สำนักงาน 6</text>
+<rect x="920" y="0" width="280" height="260" fill="none" stroke="#6cc4ff" stroke-width="3"/>
+<line x1="960" y1="260" x2="992.0" y2="260" stroke="#0b1220" stroke-width="5"/>
+<text x="1060.0" y="130.0" fill="#6cc4ff" font-size="22" text-anchor="middle" dominant-baseline="middle" opacity="0.9">ห้องสมุด</text>
+<rect x="0" y="340" width="120" height="260" fill="none" stroke="#6cc4ff" stroke-width="3"/>
+<line x1="30.0" y1="340" x2="62.0" y2="340" stroke="#0b1220" stroke-width="5"/>
+<line x1="0" y1="366.0" x2="120" y2="366.0" stroke="#6cc4ff" stroke-width="1" opacity="0.5"/>
+<line x1="0" y1="392.0" x2="120" y2="392.0" stroke="#6cc4ff" stroke-width="1" opacity="0.5"/>
+<line x1="0" y1="418.0" x2="120" y2="418.0" stroke="#6cc4ff" stroke-width="1" opacity="0.5"/>
+<line x1="0" y1="444.0" x2="120" y2="444.0" stroke="#6cc4ff" stroke-width="1" opacity="0.5"/>
+<line x1="0" y1="470.0" x2="120" y2="470.0" stroke="#6cc4ff" stroke-width="1" opacity="0.5"/>
+<line x1="0" y1="496.0" x2="120" y2="496.0" stroke="#6cc4ff" stroke-width="1" opacity="0.5"/>
+<line x1="0" y1="522.0" x2="120" y2="522.0" stroke="#6cc4ff" stroke-width="1" opacity="0.5"/>
+<line x1="0" y1="548.0" x2="120" y2="548.0" stroke="#6cc4ff" stroke-width="1" opacity="0.5"/>
+<line x1="0" y1="574.0" x2="120" y2="574.0" stroke="#6cc4ff" stroke-width="1" opacity="0.5"/>
+<text x="60.0" y="470.0" fill="#6cc4ff" font-size="22" text-anchor="middle" dominant-baseline="middle" opacity="0.9">บันได</text>
+<rect x="120" y="340" width="360" height="260" fill="none" stroke="#6cc4ff" stroke-width="3"/>
+<line x1="150.0" y1="340" x2="182.0" y2="340" stroke="#0b1220" stroke-width="5"/>
+<text x="300.0" y="470.0" fill="#6cc4ff" font-size="22" text-anchor="middle" dominant-baseline="middle" opacity="0.9">ห้องเก็บของ</text>
+<rect x="480" y="340" width="360" height="260" fill="none" stroke="#6cc4ff" stroke-width="3"/>
+<line x1="510.0" y1="340" x2="542.0" y2="340" stroke="#0b1220" stroke-width="5"/>
+<text x="660.0" y="470.0" fill="#6cc4ff" font-size="22" text-anchor="middle" dominant-baseline="middle" opacity="0.9">สำนักงานเปิด</text>
+<rect x="840" y="340" width="240" height="260" fill="none" stroke="#6cc4ff" stroke-width="3"/>
+<line x1="870.0" y1="340" x2="902.0" y2="340" stroke="#0b1220" stroke-width="5"/>
+<text x="960.0" y="470.0" fill="#6cc4ff" font-size="22" text-anchor="middle" dominant-baseline="middle" opacity="0.9">ห้องสมุด</text>
+<rect x="1080" y="340" width="120" height="260" fill="none" stroke="#6cc4ff" stroke-width="3"/>
+<line x1="1110.0" y1="340" x2="1142.0" y2="340" stroke="#0b1220" stroke-width="5"/>
+<line x1="1080" y1="366.0" x2="1200" y2="366.0" stroke="#6cc4ff" stroke-width="1" opacity="0.5"/>
+<line x1="1080" y1="392.0" x2="1200" y2="392.0" stroke="#6cc4ff" stroke-width="1" opacity="0.5"/>
+<line x1="1080" y1="418.0" x2="1200" y2="418.0" stroke="#6cc4ff" stroke-width="1" opacity="0.5"/>
+<line x1="1080" y1="444.0" x2="1200" y2="444.0" stroke="#6cc4ff" stroke-width="1" opacity="0.5"/>
+<line x1="1080" y1="470.0" x2="1200" y2="470.0" stroke="#6cc4ff" stroke-width="1" opacity="0.5"/>
+<line x1="1080" y1="496.0" x2="1200" y2="496.0" stroke="#6cc4ff" stroke-width="1" opacity="0.5"/>
+<line x1="1080" y1="522.0" x2="1200" y2="522.0" stroke="#6cc4ff" stroke-width="1" opacity="0.5"/>
+<line x1="1080" y1="548.0" x2="1200" y2="548.0" stroke="#6cc4ff" stroke-width="1" opacity="0.5"/>
+<line x1="1080" y1="574.0" x2="1200" y2="574.0" stroke="#6cc4ff" stroke-width="1" opacity="0.5"/>
+<text x="1140.0" y="470.0" fill="#6cc4ff" font-size="22" text-anchor="middle" dominant-baseline="middle" opacity="0.9">ลิฟต์</text>
+<text x="600.0" y="306.0" fill="#6cc4ff" font-size="18" text-anchor="middle" dominant-baseline="middle" opacity="0.6">ทางเดิน</text>
+</svg>
