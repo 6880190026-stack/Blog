@@ -136,7 +136,7 @@ async function dashboard() {
       <a class="kpi ${inv.overdue ? 'bad' : ''}" href="#/inventory/docs?overdue=true"><span class="k">ยืมเกินกำหนดคืน</span><span class="v">${inv.overdue}</span></a>` : ''}
     </div>
     <div class="cols">
-      <section class="box"><h2>ตามวงจรชีวิต</h2>${bars(d.byLifecycle, LC_TH, st.meta.lifecycle)}</section>
+      <section class="box"><h2>ตาม Life cycle</h2>${bars(d.byLifecycle, LC_TH, st.meta.lifecycle)}</section>
       <section class="box"><h2>ตามกลุ่มอุปกรณ์</h2>${bars(d.byCategory, CAT_TH, st.meta.categories)}</section>
       <section class="box"><h2>สถานะการทำงาน</h2>${bars(d.byOperational, OP_TH, st.meta.operational)}</section>
     </div>
@@ -147,7 +147,7 @@ async function dashboard() {
     <section class="box"><h2>การเปลี่ยนสถานะล่าสุด</h2>
       ${d.recentChanges.length ? `<div class="tblwrap"><table class="grid"><tr><th>เวลา</th><th>อุปกรณ์</th><th>มิติ</th><th>สถานะ</th><th>โดย</th><th>เหตุผล</th></tr>
       ${d.recentChanges.map((r) => `<tr><td>${fmtDT(r.changedAt)}</td><td><a href="#/equipment/${r.equipmentId}">${esc(r.assetTag)}</a> <span class="note">${esc(r.equipmentName)}</span></td>
-        <td>${r.domain === 'LIFECYCLE' ? 'Lifecycle' : 'Operational'}</td>
+        <td>${r.domain === 'LIFECYCLE' ? 'Life cycle' : 'Operational'}</td>
         <td>${r.oldStatus ? `${badge(r.domain === 'LIFECYCLE' ? 'lc' : 'op', r.oldStatus)} → ` : ''}${badge(r.domain === 'LIFECYCLE' ? 'lc' : 'op', r.newStatus)}</td>
         <td>${esc(r.changedBy || (r.source === 'AUTOMATED' ? 'อัตโนมัติ' : '–'))}</td><td class="note">${esc(r.reason)}</td></tr>`).join('')}</table></div>`
     : '<div class="empty">ยังไม่มีอุปกรณ์ในทะเบียน</div>'}
@@ -185,7 +185,7 @@ async function equipmentList(h) {
       <select name="equipmentType">${refOptions(ref.types, 'typeCode', (t) => `${t.typeCode} · ${t.typeName}`, qs.get('equipmentType'), 'ทุกประเภท')}</select>
       <select name="provinceId" id="fProv"></select><select name="buildingId" id="fBld"></select><select name="zoneId" id="fZone"></select>
       ${qs.get('locationId') && !qs.get('buildingId') && !qs.get('zoneId') ? `<input type="hidden" name="locationId" id="fLoc" value="${esc(qs.get('locationId'))}">` : ''}
-      <select name="lifecycleStatus">${opt(st.meta.lifecycle, qs.get('lifecycleStatus'), LC_TH, 'ทุก Lifecycle')}</select>
+      <select name="lifecycleStatus">${opt(st.meta.lifecycle, qs.get('lifecycleStatus'), LC_TH, 'ทุก Life cycle')}</select>
       <select name="operationalStatus">${opt(st.meta.operational, qs.get('operationalStatus'), OP_TH, 'ทุก Operational')}</select>
       <select name="criticality">${opt(st.meta.criticality, qs.get('criticality'), CR_TH, 'ทุกระดับความสำคัญ')}</select>
       <select name="ownerOrgUnitId">${refOptions(ref.orgs, 'orgUnitId', (o) => `${o.orgUnitCode} · ${o.orgUnitName}`, qs.get('ownerOrgUnitId'), 'ทุกหน่วยงาน')}</select>
@@ -195,7 +195,7 @@ async function equipmentList(h) {
     ${special.length ? `<div class="alert warn">ตัวกรองพิเศษ: ${special.join(' · ')}</div>` : ''}
     <div class="note">พบ ${pg.total.toLocaleString('th-TH')} รายการ</div>
     ${res.data.length ? `<div class="tblwrap"><table class="grid eq"><tr>${th('assetTag', 'Asset Tag')}${th('equipmentName', 'ชื่ออุปกรณ์')}${th('type', 'ประเภท')}${th('location', 'อาคาร / จังหวัด')}<th>โซน</th>
-      ${th('lifecycleStatus', 'Lifecycle')}${th('operationalStatus', 'Operational')}${th('criticality', 'ความสำคัญ')}<th>เจ้าของ</th>${th('updatedAt', 'อัปเดต')}</tr>
+      ${th('lifecycleStatus', 'Life cycle')}${th('operationalStatus', 'Operational')}${th('criticality', 'ความสำคัญ')}<th>เจ้าของ</th>${th('updatedAt', 'อัปเดต')}</tr>
       ${res.data.map((e) => `<tr data-go="${e.equipmentId}"><td class="mono"><a href="#/equipment/${e.equipmentId}">${esc(e.assetTag)}</a></td>
         <td>${esc(e.equipmentName)}${e.primaryIp ? `<div class="note mono">${ipv(e.primaryIp)}</div>` : ''}</td><td>${esc(e.typeCode)}</td>
         <td>${e.buildingName ? `<span class="mono">${esc(e.buildingCode || '')}</span> ${esc(e.buildingName)}<div class="note">${esc(e.provinceName || '')}</div>` : esc(e.locationName || '–')}</td>
@@ -397,7 +397,7 @@ async function equipmentDetail(id, h) {
         ${badge('lc', e.lifecycleStatus)} ${badge('op', e.operationalStatus)} ${badge('cr', e.criticality)}</div></div>
       <div class="actions">
         ${perm('equipment.write') && !disposed ? `<a class="btnlink" href="#/equipment/${e.equipmentId}/edit">แก้ไข</a>` : ''}
-        ${perm('equipment.lifecycle') && e.allowedTransitions.length ? '<button class="primary" id="acLife">เปลี่ยนสถานะ Lifecycle</button>' : ''}
+        ${perm('equipment.lifecycle') && e.allowedTransitions.length ? '<button class="primary" id="acLife">เปลี่ยนสถานะ Life cycle</button>' : ''}
         ${perm('equipment.operational') && !disposed ? '<button id="acOp">บันทึกสถานะการทำงาน</button>' : ''}
         ${perm('equipment.assign') && !disposed ? '<button id="acMove">โอนย้าย</button>' : ''}
         ${perm('equipment.lifecycle') && e.allowedTransitions.includes('RETIRED') ? '<button class="danger" id="acRetire">ปลดระวาง</button>' : ''}
@@ -417,7 +417,7 @@ async function equipmentDetail(id, h) {
       <section class="box"><h2>จัดซื้อและประกัน</h2>${kv([
       ['วันที่ซื้อ', fmtD(e.purchaseDate)], ['ราคาซื้อ', money(e.purchaseCost, e.currencyCode)],
       ['วันสิ้นสุดประกัน', `${fmtD(e.warrantyEndDate)}${e.warrantyEndDate && e.warrantyEndDate < new Date().toISOString().slice(0, 10) ? ' <span class="badge cr-CRITICAL">หมดประกัน</span>' : ''}`]])}
-      <h2>สถานะ</h2>${kv([['Lifecycle', badge('lc', e.lifecycleStatus)],
+      <h2>สถานะ</h2>${kv([['Life cycle', badge('lc', e.lifecycleStatus)],
       ['Operational', `${badge('op', e.operationalStatus)} <span class="note">${e.operationalSource === 'AUTOMATED' ? 'อัตโนมัติ' : 'บันทึกด้วยตนเอง'} · ${fmtDT(e.operationalAt)}</span>`],
       ['สร้างโดย', `${esc(e.createdBy)} · ${fmtDT(e.createdAt)}`], ['แก้ไขล่าสุด', `${esc(e.updatedBy)} · ${fmtDT(e.updatedAt)}`]])}</section></div>`;
   } else if (tab === 'identifiers') {
@@ -459,7 +459,7 @@ async function equipmentDetail(id, h) {
   } else if (tab === 'history') {
     const hist = (await api(`/equipment/${e.equipmentId}/history?pageSize=200`)).data;
     T.innerHTML = `<section class="box"><div class="tblwrap"><table class="grid"><tr><th>มีผลเมื่อ</th><th>มิติ</th><th>จาก</th><th>เป็น</th><th>ที่มา</th><th>โดย</th><th>เหตุผล</th></tr>
-      ${hist.map((x) => { const k = x.domain === 'LIFECYCLE' ? 'lc' : 'op'; return `<tr><td>${fmtDT(x.effectiveAt)}</td><td>${x.domain === 'LIFECYCLE' ? 'Lifecycle' : 'Operational'}</td>
+      ${hist.map((x) => { const k = x.domain === 'LIFECYCLE' ? 'lc' : 'op'; return `<tr><td>${fmtDT(x.effectiveAt)}</td><td>${x.domain === 'LIFECYCLE' ? 'Life cycle' : 'Operational'}</td>
         <td>${x.oldStatus ? badge(k, x.oldStatus) : '–'}</td><td>${badge(k, x.newStatus)}</td><td>${x.source === 'AUTOMATED' ? 'อัตโนมัติ' : 'ผู้ใช้'}</td>
         <td>${esc(x.changedBy)}</td><td class="note">${esc(x.reason)}</td></tr>`; }).join('')}</table></div></section>`;
   } else if (tab === 'software') {
@@ -481,7 +481,7 @@ async function equipmentDetail(id, h) {
 // ------------------------------------------------------------------ Lifecycle Transition (Screen 5)
 function lifecycleDialog(e, preset, done, err = '') {
   const now = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-  H.showDialog(`<h2>เปลี่ยนสถานะ Lifecycle — ${esc(e.assetTag)}</h2>
+  H.showDialog(`<h2>เปลี่ยนสถานะ Life cycle — ${esc(e.assetTag)}</h2>
     <div class="form">
       <div class="transit">${badge('lc', e.lifecycleStatus)} <span>→</span>
         <select id="lcTarget">${e.allowedTransitions.map((s) => `<option value="${s}" ${s === preset ? 'selected' : ''}>${esc(LC_TH[s])} (${s})</option>`).join('')}</select></div>
@@ -505,7 +505,7 @@ function lifecycleDialog(e, preset, done, err = '') {
 function operationalDialog(e, done, err = '') {
   H.showDialog(`<h2>บันทึกสถานะการทำงาน — ${esc(e.assetTag)}</h2>
     <div class="form">
-      <p class="note">สถานะการทำงาน (Operational) แยกจากวงจรชีวิต ใช้บันทึกผลตรวจหน้างาน หรือยืนยันเหตุการณ์ที่ระบบแจ้ง</p>
+      <p class="note">สถานะการทำงาน (Operational) แยกจาก Life cycle ใช้บันทึกผลตรวจหน้างาน หรือยืนยันเหตุการณ์ที่ระบบแจ้ง</p>
       <label>สถานะ <select id="opSt">${opt(st.meta.operational, e.operationalStatus, OP_TH)}</select></label>
       <label>หมายเหตุ <textarea id="opReason" rows="2" maxlength="1000"></textarea></label>${err}
     </div>`, [['ok', 'บันทึก']]);
@@ -1225,16 +1225,19 @@ async function changesPage(h) {
 
 // ------------------------------------------------------------------ ซอฟต์แวร์ / ใบอนุญาตใช้งาน (ผูกกับเครื่องด้วยเลข Sticker)
 const SW_TH = { INSTALLED: 'ติดตั้งแล้ว', ALLOCATED: 'รอติดตั้ง', REMOVED: 'ถอนการติดตั้ง' };
+/** ชื่อผู้ถือครอง IP และบัญชี License เห็นได้เฉพาะ Central Admin (เซิร์ฟเวอร์ไม่ส่งค่ามาให้ผู้ใช้อื่น) */
+const isCentral = () => H.me().role === 'admin' && !H.me().province_ids;
 function swTable(rows, { eqCols = true } = {}) {
   const canW = perm('equipment.write');
+  const sens = isCentral();
   return `<div class="tablewrap"><table class="grid sw"><tr>${eqCols ? '<th>จังหวัด / อาคาร</th><th>หน่วยงาน</th>' : ''}<th>ซอฟต์แวร์</th><th>Sticker</th>
-    ${eqCols ? '<th>เครื่องในทะเบียน</th>' : ''}<th>IP</th><th>บัญชี License</th><th>ผู้ใช้งาน</th><th>ติดตั้ง</th><th>สถานะ</th>${canW ? '<th></th>' : ''}</tr>
+    ${eqCols ? '<th>เครื่องในทะเบียน</th>' : ''}${sens ? '<th>IP</th><th>บัญชี License</th><th>ผู้ถือครอง</th>' : ''}<th>ติดตั้ง</th><th>สถานะ</th>${canW ? '<th></th>' : ''}</tr>
   ${rows.map((x) => `<tr>${eqCols ? `<td>${esc(x.provinceName || '–')}<div class="note">${esc(x.siteCode || '')}</div></td><td>${esc(x.orgUnitName)}</td>` : ''}
     <td>${esc(x.vendor)} ${esc(x.productName)}<div class="note">${esc(x.category)}</div></td><td class="mono">${esc(x.stickerNo || '–')}</td>
     ${eqCols ? `<td>${x.equipmentId ? `<a href="#/equipment/${esc(x.equipmentId)}">${esc(x.assetTag)}</a><div class="note">${esc(x.locationName || '')}</div>`
       : x.stickerNo ? '<span class="badge op-WARNING">ยังไม่ผูกเครื่อง</span>' : '–'}${x.matchNote ? `<div class="note warn">${esc(x.matchNote)}</div>` : ''}</td>` : ''}
-    <td class="mono">${ipv(x.ipAddress)}</td><td class="mono">${esc(x.licenseAccount)}</td>
-    <td>${esc(x.userName || '–')}<div class="note">${esc(x.userPosition)}${x.phone ? ` · ${esc(x.phone)}` : ''}</div></td>
+    ${sens ? `<td class="mono">${ipv(x.ipAddress)}</td><td class="mono">${esc(x.licenseAccount)}</td>
+    <td>${esc(x.userName || '–')}<div class="note">${esc(x.userPosition)}${x.phone ? ` · ${esc(x.phone)}` : ''}</div></td>` : ''}
     <td>${fmtD(x.installedOn)}</td><td><span class="chgst ${x.status === 'INSTALLED' ? 'APPROVED' : x.status === 'ALLOCATED' ? 'PENDING' : 'CANCELLED'}">${SW_TH[x.status]}</span></td>
     ${canW ? `<td class="acts"><button data-swedit="${esc(x.licenseId)}">แก้ไข</button></td>` : ''}</tr>`).join('')}</table></div>`;
 }
@@ -1247,13 +1250,13 @@ async function swEdit(id, reload) {
   if (!x) x = (await api(`/software?limit=5000`)).data.find((r) => r.licenseId === id);
   if (!x) return;
   H.showDialog(`<h2>${esc(x.vendor)} ${esc(x.productName)}</h2><div class="form">
-    <p class="note">บัญชี ${esc(x.licenseAccount || '–')} · Sticker ${esc(x.stickerNo || '–')}</p>
+    <p class="note">${x.sensitiveVisible ? `บัญชี ${esc(x.licenseAccount || '–')} · ` : ''}Sticker ${esc(x.stickerNo || '–')}</p>
     <label>เลขครุภัณฑ์ของเครื่อง (เช่น C.6302-0311 เว้นว่าง = ไม่ผูก) <input id="swTag" value="${esc(x.assetTag || '')}"></label>
     <label>สถานะ <select id="swSt">${Object.entries(SW_TH).map(([k, t]) => `<option value="${k}" ${k === x.status ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
-    <label>ผู้ใช้งาน <input id="swUser" value="${esc(x.userName)}"></label>
+    ${x.sensitiveVisible ? `<label>ผู้ถือครอง <input id="swUser" value="${esc(x.userName)}"></label>
     <label>ตำแหน่ง <input id="swPos" value="${esc(x.userPosition)}"></label>
     <label>โทรศัพท์ <input id="swPhone" value="${esc(x.phone)}"></label>
-    <label>IP Address <input id="swIp" value="${esc(x.ipAddress)}"></label>
+    <label>IP Address <input id="swIp" value="${esc(x.ipAddress)}"></label>` : ''}
     <label>วันที่ติดตั้ง <input type="date" id="swDate" value="${esc(x.installedOn || '')}"></label>
     <label>หมายเหตุ <input id="swNote" value="${esc(x.note)}"></label>
     <div id="swErr"></div></div>`, [['del', 'ลบรายการ'], ['save', 'บันทึก']]);
@@ -1264,8 +1267,8 @@ async function swEdit(id, reload) {
         await api(`/software/${id}`, { method: 'DELETE' });
         flash('ลบแล้ว');
       } else if (v === 'save') {
-        const body = { status: $('swSt').value, userName: $('swUser').value, userPosition: $('swPos').value, phone: $('swPhone').value,
-          ipAddress: $('swIp').value, installedOn: $('swDate').value, note: $('swNote').value };
+        const body = { status: $('swSt').value, installedOn: $('swDate').value, note: $('swNote').value };
+        if (x.sensitiveVisible) Object.assign(body, { userName: $('swUser').value, userPosition: $('swPos').value, phone: $('swPhone').value, ipAddress: $('swIp').value });
         if ($('swTag').value.trim() !== (x.assetTag || '')) body.assetTag = $('swTag').value.trim();
         await api(`/software/${id}`, { method: 'PATCH', body });
         flash('บันทึกแล้ว');
@@ -1288,9 +1291,10 @@ async function softwarePage(h) {
   const link = (k, v) => { const n = new URLSearchParams(params); n.delete('limit'); if (v) n.set(k, v); else n.delete(k); return `#/software${n.toString() ? `?${n}` : ''}`; };
   const canW = perm('equipment.write');
   main(`<div class="page-h"><h1>ซอฟต์แวร์ / ใบอนุญาตใช้งาน (License)</h1>
-      <div class="actions">${canW ? '<button class="primary" id="swImp">IMPORT EXCEL</button><button id="swRe" title="จับคู่รายการที่ยังไม่ผูกเครื่องอีกครั้ง หลังนำเข้าครุภัณฑ์เพิ่ม">จับคู่เครื่องใหม่</button>' : ''}
+      <div class="actions">${canW ? `${isCentral() ? '<button class="primary" id="swImp">IMPORT EXCEL</button>' : ''}<button id="swRe" title="จับคู่รายการที่ยังไม่ผูกเครื่องอีกครั้ง หลังนำเข้าครุภัณฑ์เพิ่ม">จับคู่เครื่องใหม่</button>` : ''}
         <a class="btnlink" href="api/v1/software/export?${esc(new URLSearchParams([...params].filter(([k]) => k !== 'limit')).toString())}" download>EXPORT EXCEL</a></div></div>
-    <p class="note">ผูกกับเครื่องในทะเบียนครุภัณฑ์ด้วยเลข Sticker ที่ติดเครื่อง (เช่น 6302-0311 → C.6302-0311) · ระบบไม่เก็บรหัสผ่าน</p>
+    <p class="note">ผูกกับเครื่องในทะเบียนครุภัณฑ์ด้วยเลข Sticker ที่ติดเครื่อง (เช่น 6302-0311 → C.6302-0311) · ระบบไม่เก็บรหัสผ่าน
+      · ชื่อผู้ถือครอง IP Address และบัญชี License เห็นได้เฉพาะ Central Admin</p>
     <div class="kpis">
       <a class="kpi" href="${link('status', '')}"><span class="k">ทั้งหมด</span><span class="v">${tot.total}</span></a>
       <a class="kpi" href="${link('status', 'INSTALLED')}"><span class="k">ติดตั้งแล้ว</span><span class="v">${tot.installed}</span></a>
@@ -1299,7 +1303,7 @@ async function softwarePage(h) {
       <a class="kpi ${tot.unlinked ? 'warn' : ''}" href="${link('linked', 'false')}"><span class="k">มี Sticker แต่ไม่พบเครื่อง</span><span class="v">${tot.unlinked}</span></a>
     </div>
     <div class="filters">
-      <input id="swQ" placeholder="ค้นหา Sticker, เลขครุภัณฑ์, อีเมล, ผู้ใช้, หน่วยงาน, IP" value="${esc(qs.get('q') || '')}">
+      <input id="swQ" placeholder="${isCentral() ? 'ค้นหา Sticker, เลขครุภัณฑ์, อีเมล, ผู้ถือครอง, หน่วยงาน, IP' : 'ค้นหา Sticker, เลขครุภัณฑ์, หน่วยงาน'}" value="${esc(qs.get('q') || '')}">
       <select id="swProv"><option value="">ทุกจังหวัด</option>${provs.map((p) => `<option value="${p.id}" ${String(p.id) === qs.get('provinceId') ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
       <select id="swProd"><option value="">ทุกซอฟต์แวร์</option>${sum.data.map((x) => `<option ${x.productName === qs.get('product') ? 'selected' : ''}>${esc(x.productName)}</option>`).join('')}</select>
       <select id="swStat"><option value="">ทุกสถานะ</option>${Object.entries(SW_TH).map(([k, t]) => `<option value="${k}" ${k === qs.get('status') ? 'selected' : ''}>${t}</option>`).join('')}</select>

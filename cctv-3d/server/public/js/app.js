@@ -986,7 +986,7 @@ function renderPointPanel(key) {
     ${(() => { const down = p.items.filter((i) => isDown(assetStatus(i))); return down.length
       ? `<div class="alert bad">ออฟไลน์ ${down.length} รายการ: ${down.map((i) => esc(i.assetTag)).join(', ')}${down.some((i) => i.downSince) ? ` · ดับตั้งแต่ ${fmtDateTime(down.find((i) => i.downSince).downSince)}` : ''}
           <div class="note">ระบุสาเหตุ/การแก้ไขได้ที่ปุ่ม "รายงาน" › ประวัติอุปกรณ์ดับ</div></div>` : ''; })()}
-    <table class="grid"><tr><th>รหัสครุภัณฑ์</th><th>ประเภท</th><th>IP</th><th>สถานะการทำงาน</th><th>วงจรชีวิต</th></tr>
+    <table class="grid"><tr><th>รหัสครุภัณฑ์</th><th>ประเภท</th><th>IP</th><th>สถานะการทำงาน</th><th>Life cycle</th></tr>
     ${p.items.map((i) => { const st = assetStatus(i); return `<tr class="${isDown(st) ? 'open' : ''}"><td><a href="#/equipment/${esc(i.equipmentId)}">${esc(i.assetTag)}</a>${can('operator') ? `<div class="acts">${(() => {
         const pend = state.changes.find((c) => c.equipment?.equipmentId === i.equipmentId);
         return pend ? `<a href="#" data-chg="${esc(pend.requestId)}">⏳ ${esc(CHG_TH[pend.changeType])}รออนุมัติ</a>`

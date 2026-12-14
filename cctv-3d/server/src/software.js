@@ -8,12 +8,15 @@
 //   PATCH  /software/:id        แก้ไข / ผูกเครื่องเอง (assetTag)
 //   DELETE /software/:id
 // ไม่เก็บรหัสผ่าน: คอลัมน์ที่หัวตารางมีคำว่า password / รหัสผ่าน จะถูกข้ามและแจ้งในผลนำเข้า
+// ข้อมูลอ่อนไหว (ชื่อผู้ถือครอง ตำแหน่ง โทรศัพท์ IP Address บัญชี License) เห็นและแก้ได้เฉพาะ Central Admin
+//   ผู้ใช้อื่นได้ค่า null จาก API ค้นหาด้วยค่าเหล่านี้ไม่ได้ ไฟล์ส่งออกไม่มีคอลัมน์เหล่านี้ และนำเข้าไฟล์ไม่ได้
 import express from 'express';
 import multer from 'multer';
 import ExcelJS from 'exceljs';
 import { q, tx } from './db.js';
 import { config } from './config.js';
-import { hasPerm, requirePerm } from './auth.js';
+import { requirePerm } from './auth.js';
+import { isCentralAdmin } from './changes.js';
 
 export const SW_STATUS = { INSTALLED: 'ติดตั้งแล้ว', ALLOCATED: 'จัดสรรแล้ว รอติดตั้ง', REMOVED: 'ถอนการติดตั้ง' };
 /** ประเภทเครื่องที่ติดตั้งซอฟต์แวร์ได้ (ใช้เลือกเมื่อเลขเดียวกันตรงกับหลายประเภท เช่น C.6302-0311 กับ M.6302-0311) */
@@ -198,23 +201,29 @@ const SELECT = `SELECT s.*, e.asset_tag, e.equipment_name, t.type_code, st.code 
     l.location_name FROM software_licenses s LEFT JOIN equipment e ON e.equipment_id=s.equipment_id
     LEFT JOIN equipment_types t ON t.equipment_type_id=e.equipment_type_id LEFT JOIN locations l ON l.location_id=e.location_id
     LEFT JOIN sites st ON st.id=s.site_id LEFT JOIN provinces p ON p.id=s.province_id`;
+const IP_RE = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g;
 const toApi = (r, user) => {
-  const full = hasPerm(user, 'equipment.write');
+  const full = isCentralAdmin(user);
+  const hide = (v) => (full ? v : null);
   return {
-    licenseId: r.license_id, vendor: r.vendor, productName: r.product_name, category: r.category, licenseAccount: r.license_account,
+    licenseId: r.license_id, vendor: r.vendor, productName: r.product_name, category: r.category, licenseAccount: hide(r.license_account),
     stickerNo: r.sticker_no, equipmentId: r.equipment_id, assetTag: r.asset_tag ?? null, equipmentName: r.equipment_name ?? null, typeCode: r.type_code ?? null,
     locationName: r.location_name ?? null, siteId: r.site_id, siteCode: r.site_code ?? null, siteName: r.site_name ?? null,
-    provinceId: r.province_id, provinceName: r.province_name ?? null, orgUnitName: r.org_unit_name, ipAddress: r.ip_address,
-    userName: r.user_name, userPosition: r.user_position, phone: full ? r.phone : (r.phone ? '•••' : ''),
-    installedOn: day(r.installed_on), status: r.status, matchNote: r.match_note, note: r.note, updatedAt: r.updated_at,
+    provinceId: r.province_id, provinceName: r.province_name ?? null, orgUnitName: r.org_unit_name, ipAddress: hide(r.ip_address),
+    userName: hide(r.user_name), userPosition: hide(r.user_position), phone: hide(r.phone),
+    installedOn: day(r.installed_on), status: r.status, matchNote: full ? r.match_note : r.match_note.replace(IP_RE, '•••'),
+    note: r.note, updatedAt: r.updated_at, sensitiveVisible: full,
   };
 };
 
 export function createSoftwareRouter(h) {
-  const { ok, bad, notFound, s, audit, inScope } = h;
+  const { ok, bad, notFound, s, audit, inScope, ApiError } = h;
+  const forbidden = (m) => new ApiError(403, 'FORBIDDEN', m);
   const r = express.Router();
   const read = requirePerm('equipment.read');
   const write = requirePerm('equipment.write');
+  const central = (req, _res, next) => next(isCentralAdmin(req.user) ? undefined
+    : forbidden('นำเข้าไฟล์ซอฟต์แวร์ได้เฉพาะ Central Admin (มีชื่อผู้ถือครอง IP และบัญชี License)'));
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: config.maxExcelBytes, files: 1, fields: 5 } });
 
   function filters(req, params) {
@@ -231,8 +240,11 @@ export function createSoftwareRouter(h) {
     if (s(qs.q)) {
       params.push(`%${s(qs.q).replace(/[\\%_]/g, (m) => `\\${m}`)}%`);
       const p = `$${params.length}`;
-      where.push(`(s.sticker_no ILIKE ${p} OR s.license_account ILIKE ${p} OR s.user_name ILIKE ${p} OR s.org_unit_name ILIKE ${p}
-        OR s.product_name ILIKE ${p} OR s.ip_address ILIKE ${p} OR e.asset_tag ILIKE ${p})`);
+      // ผู้ที่ไม่ใช่ Central Admin ค้นด้วยชื่อผู้ถือครอง / IP / บัญชีไม่ได้ (กันการเดาค่าที่ซ่อนไว้)
+      where.push(isCentralAdmin(req.user)
+        ? `(s.sticker_no ILIKE ${p} OR s.license_account ILIKE ${p} OR s.user_name ILIKE ${p} OR s.org_unit_name ILIKE ${p}
+          OR s.product_name ILIKE ${p} OR s.ip_address ILIKE ${p} OR e.asset_tag ILIKE ${p})`
+        : `(s.sticker_no ILIKE ${p} OR s.org_unit_name ILIKE ${p} OR s.product_name ILIKE ${p} OR e.asset_tag ILIKE ${p})`);
     }
     return where.join(' AND ');
   }
@@ -264,23 +276,27 @@ export function createSoftwareRouter(h) {
       .map((x) => toApi(x, req.user));
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('ซอฟต์แวร์', { views: [{ state: 'frozen', ySplit: 1 }] });
-    ws.columns = [
+    const full = isCentralAdmin(req.user);
+    const SENS = ['IP Address', 'E-Mail', 'ผู้ใช้งาน', 'ตำแหน่ง', 'โทรศัพท์'];
+    const cols = [
       ['ลำดับ', 7], ['จังหวัด', 16], ['รหัสอาคาร', 10], ['หน่วยงาน', 34], ['ประเภทรายการ', 26], ['ยี่ห้อ', 10], ['รุ่น', 24], ['Sticker No.', 13],
       ['เลขครุภัณฑ์ในระบบ', 16], ['ประเภทเครื่อง', 10], ['IP Address', 15], ['E-Mail', 30], ['ผู้ใช้งาน', 24], ['ตำแหน่ง', 28], ['โทรศัพท์', 13],
       ['วันที่ติดตั้ง', 12], ['สถานะ', 18], ['ผลการจับคู่', 40], ['หมายเหตุ', 30],
-    ].map(([header, width]) => ({ header, width }));
+    ];
+    const keep = cols.map(([hd]) => full || !SENS.includes(hd));
+    ws.columns = cols.filter((_, i) => keep[i]).map(([header, width]) => ({ header, width }));
     ws.getRow(1).font = { bold: true };
     rows.forEach((x, i) => ws.addRow([i + 1, x.provinceName || '', x.siteCode || '', x.orgUnitName, x.category, x.vendor, x.productName, x.stickerNo,
       x.assetTag || '', x.typeCode || '', x.ipAddress, x.licenseAccount, x.userName, x.userPosition, x.phone, x.installedOn || '',
-      SW_STATUS[x.status] || x.status, x.matchNote, x.note]));
-    ws.autoFilter = { from: 'A1', to: 'S1' };
+      SW_STATUS[x.status] || x.status, x.matchNote, x.note].filter((_, j) => keep[j])));
+    ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: ws.columns.length } };
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="software-${new Date().toISOString().slice(0, 10)}.xlsx"`);
     await wb.xlsx.write(res);
     res.end();
   });
 
-  r.post('/import', write, upload.single('file'), async (req, res) => {
+  r.post('/import', write, central, upload.single('file'), async (req, res) => {
     if (!req.file) throw bad('VALIDATION_ERROR', 'ไม่พบไฟล์');
     if (!(req.file.buffer[0] === 0x50 && req.file.buffer[1] === 0x4b)) throw bad('VALIDATION_ERROR', 'ต้องเป็นไฟล์ .xlsx');
     const dryRun = req.query.dryRun === 'true' || req.body?.dryRun === 'true';
@@ -376,6 +392,10 @@ export function createSoftwareRouter(h) {
     const row = await tx(async (c) => {
       const cur = await loadOne(c, req.params.id, req.user);
       const set = {};
+      const SENS = ['userName', 'userPosition', 'phone', 'ipAddress', 'licenseAccount'];
+      if (!isCentralAdmin(req.user) && SENS.some((k) => b[k] !== undefined)) {
+        throw forbidden('แก้ชื่อผู้ถือครอง IP และบัญชี License ได้เฉพาะ Central Admin');
+      }
       for (const [k, col, max] of [['userName', 'user_name', 200], ['userPosition', 'user_position', 200], ['phone', 'phone', 50], ['ipAddress', 'ip_address', 64],
         ['note', 'note', 2000], ['licenseAccount', 'license_account', 255], ['orgUnitName', 'org_unit_name', 255]]) {
         if (b[k] !== undefined) set[col] = s(b[k]).slice(0, max);

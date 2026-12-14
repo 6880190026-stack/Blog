@@ -39,7 +39,7 @@ if (!process.env.TEST_DATABASE_URL) {
     };
     return { call, login: (u, p) => call('POST', '/api/auth/login', { username: u, password: p }) };
   };
-  const admin = client(), viewer = client(), op = client();
+  const admin = client(), viewer = client(), op = client(), am = client();
   const V = '/api/v1';
   const ref = {};
 
@@ -57,6 +57,8 @@ if (!process.env.TEST_DATABASE_URL) {
     ref.bkk = (await pool.query("SELECT id FROM provinces WHERE name='กรุงเทพมหานคร'")).rows[0].id;
     await admin.call('POST', '/api/users', { username: 'view1', password: 'Password-123', role: 'viewer' });
     await admin.call('POST', '/api/users', { username: 'op1', password: 'Password-123', role: 'operator', province_ids: [prov] });
+    await admin.call('POST', '/api/users', { username: 'am1', password: 'Password-123', role: 'asset_manager' });
+    await am.login('am1', 'Password-123');
     await viewer.login('view1', 'Password-123');
     await op.login('op1', 'Password-123');
     const site = (await admin.call('POST', '/api/sites', { province_id: prov, code: 'KBI', name: 'ธนารักษ์พื้นที่กระบี่', floors: 2 })).body;
@@ -150,14 +152,35 @@ if (!process.env.TEST_DATABASE_URL) {
     assert.equal(again.updated, 7);
   });
 
-  test('สิทธิ์: ผู้ดูเห็นเบอร์โทรแบบซ่อน ผู้ใช้รายจังหวัดเห็นเฉพาะจังหวัดตน และแก้ไม่ได้', async () => {
-    const v = (await viewer.call('GET', `${V}/software?limit=100`)).body.data;
-    assert.equal(v.find((x) => x.licenseAccount === 'KBI-SW-007@outlook.com').phone, '•••');
+  test('สิทธิ์: ชื่อผู้ถือครอง IP และบัญชี License เห็น/ค้น/แก้/นำเข้าได้เฉพาะ Central Admin', async () => {
+    const full = (await admin.call('GET', `${V}/software?limit=100`)).body.data;
+    assert.ok(full.some((x) => x.userName === 'นาย ก' && x.ipAddress && x.licenseAccount));
+    for (const who of [viewer, op, am]) {
+      const rows = (await who.call('GET', `${V}/software?limit=100`)).body.data;
+      assert.ok(rows.length > 0);
+      for (const x of rows) {
+        for (const k of ['userName', 'userPosition', 'phone', 'ipAddress', 'licenseAccount']) assert.equal(x[k], null, k);
+        assert.ok(!/\d+\.\d+\.\d+\.\d+/.test(x.matchNote), 'IP ในผลจับคู่ต้องถูกซ่อน');
+      }
+      assert.equal((await who.call('GET', `${V}/software?q=KBI-SW-007`)).body.meta.total, 0, 'ค้นด้วยอีเมลไม่ได้');
+      assert.equal((await who.call('GET', `${V}/software?q=${encodeURIComponent('นาย ก')}`)).body.meta.total, 0, 'ค้นด้วยชื่อไม่ได้');
+      const x = await who.call('GET', `${V}/software/export`);
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(x.body);
+      const head = wb.worksheets[0].getRow(1).values.join('|');
+      assert.ok(!/IP Address|E-Mail|ผู้ใช้งาน|โทรศัพท์/.test(head), head);
+      assert.ok(!JSON.stringify(wb.worksheets[0].getSheetValues()).includes('KBI-SW-'));
+    }
     const o = (await op.call('GET', `${V}/software?limit=100`)).body;
     assert.equal(o.meta.total, 6);
     assert.ok(o.data.every((x) => x.siteCode === 'KBI'));
     assert.equal((await upload(op, await sourceFile())).status, 403);
+    assert.equal((await upload(am, await sourceFile())).status, 403, 'asset_manager นำเข้าไฟล์ที่มีข้อมูลอ่อนไหวไม่ได้');
     assert.equal((await op.call('PATCH', `${V}/software/${o.data[0].licenseId}`, { note: 'x' })).status, 403);
+    assert.equal((await am.call('PATCH', `${V}/software/${o.data[0].licenseId}`, { userName: 'x' })).status, 403);
+    const okp = await am.call('PATCH', `${V}/software/${o.data[0].licenseId}`, { note: 'ตรวจแล้ว' });
+    assert.equal(okp.status, 200, JSON.stringify(okp.body));
+    assert.equal(okp.body.data.userName, null);
   });
 
   test('ผูกเครื่องเอง / จับคู่ใหม่หลังเพิ่มครุภัณฑ์ / ส่งออกแล้วนำเข้ากลับ', async () => {

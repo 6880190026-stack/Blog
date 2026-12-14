@@ -21,7 +21,7 @@ const IDENTIFIER_TYPES = ['IP', 'MAC', 'HOSTNAME', 'OTHER'];
 const LOCATION_TYPES = ['SITE', 'BUILDING', 'FLOOR', 'ROOM', 'OTHER'];
 const CATEGORIES = ['IT_NETWORK', 'SECURITY', 'POWER', 'FACILITY', 'IOT', 'OTHER'];
 
-/** Transition Rule ของวงจรชีวิต (ข้อเสนอเบื้องต้น รอยืนยัน lifecycle transition matrix ตาม Screen 5) */
+/** Transition Rule ของ Life cycle (ข้อเสนอเบื้องต้น รอยืนยัน lifecycle transition matrix ตาม Screen 5) */
 export const TRANSITIONS = {
   PLANNED: ['ORDERED', 'RECEIVED', 'RETIRED'],
   ORDERED: ['RECEIVED', 'PLANNED'],
@@ -1375,7 +1375,7 @@ export function createAssetRouter() {
   // คลังอุปกรณ์ และเอกสาร เบิก / ยืม / คืน
   r.use('/change-requests', createChangeRouter({ ok, bad, notFound, conflict, str, uuidField, uuidParam, throwIf, audit, inScope, s, readMaster, checkRefs,
     assertUniqueTag, addIdentifier, writeStatus, transition, transfer, loadEquipment, normIdentifier, eqApi: toApi, TRANSITIONS }));
-  r.use('/software', createSoftwareRouter({ ok, bad, notFound, s, audit, inScope }));
+  r.use('/software', createSoftwareRouter({ ok, bad, notFound, s, audit, inScope, ApiError }));
   r.use('/inventory', createInventoryRouter({ ok, ApiError, bad, notFound, conflict, str, oneOf, dateField, uuidField, uuidParam, throwIf, audit, inScope, s }));
 
   r.use((req, res) => res.status(404).json({ error: { code: 'NOT_FOUND', message: 'ไม่พบ API' }, meta: { requestId: req.requestId } }));

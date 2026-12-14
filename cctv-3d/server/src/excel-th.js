@@ -35,7 +35,7 @@ export const TH_COLS = [
   ['ราคา (บาท)', 'purchase_cost', 11, ''],
 ];
 const ALIASES = {
-  'ชั้น': 'pos_floor', 'x': 'pos_x_m', 'y': 'pos_y_m', 'serial': 'serial_number', 'ผู้ผลิต': 'manufacturer', 'สถานะวงจรชีวิต': 'lifecycle',
+  'ชั้น': 'pos_floor', 'x': 'pos_x_m', 'y': 'pos_y_m', 'serial': 'serial_number', 'ผู้ผลิต': 'manufacturer', 'สถานะวงจรชีวิต': 'lifecycle', 'สถานะ life cycle': 'lifecycle', 'life cycle': 'lifecycle',
   'รหัสจุด': 'point_code', 'site_code': 'site', 'asset tag': 'asset_tag',
 };
 const LC = { 'ใช้งาน': 'DEPLOYED', 'ติดตั้งใช้งาน': 'DEPLOYED', 'อยู่ในคลัง': 'IN_STOCK', 'คลัง': 'IN_STOCK', 'ส่งซ่อม': 'IN_MAINTENANCE', 'ซ่อมบำรุง': 'IN_MAINTENANCE',
