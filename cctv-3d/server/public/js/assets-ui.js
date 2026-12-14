@@ -401,7 +401,7 @@ async function equipmentDetail(id, h) {
         ${perm('equipment.operational') && !disposed ? '<button id="acOp">บันทึกสถานะการทำงาน</button>' : ''}
         ${perm('equipment.assign') && !disposed ? '<button id="acMove">โอนย้าย</button>' : ''}
         ${perm('equipment.lifecycle') && e.allowedTransitions.includes('RETIRED') ? '<button class="danger" id="acRetire">ปลดระวาง</button>' : ''}
-        ${site ? `<a class="btnlink" href="#/site/${site.siteId}">ดูในผัง CCTV 3 มิติ</a>` : ''}
+        ${site ? `<a class="btnlink" href="#/site/${site.siteId}?eq=${e.equipmentId}">ดูในผัง CCTV 3 มิติ</a>` : ''}
       </div></div>
     <div class="tabs">${tabs.map(([k, t]) => `<button data-tab="${k}" class="${k === tab ? 'active' : ''}">${t}</button>`).join('')}</div>
     <div id="eqTab"></div>`);
@@ -1234,7 +1234,8 @@ function swTable(rows, { eqCols = true } = {}) {
     ${eqCols ? '<th>เครื่องในทะเบียน</th>' : ''}${sens ? '<th>IP</th><th>บัญชี License</th><th>ผู้ถือครอง</th>' : ''}<th>ติดตั้ง</th><th>สถานะ</th>${canW ? '<th></th>' : ''}</tr>
   ${rows.map((x) => `<tr>${eqCols ? `<td>${esc(x.provinceName || '–')}<div class="note">${esc(x.siteCode || '')}</div></td><td>${esc(x.orgUnitName)}</td>` : ''}
     <td>${esc(x.vendor)} ${esc(x.productName)}<div class="note">${esc(x.category)}</div></td><td class="mono">${esc(x.stickerNo || '–')}</td>
-    ${eqCols ? `<td>${x.equipmentId ? `<a href="#/equipment/${esc(x.equipmentId)}">${esc(x.assetTag)}</a><div class="note">${esc(x.locationName || '')}</div>`
+    ${eqCols ? `<td>${x.equipmentId ? `<a href="#/equipment/${esc(x.equipmentId)}">${esc(x.assetTag)}</a><div class="note">${esc(x.locationName || '')}</div>
+      ${x.siteId ? `<a class="note" href="#/site/${esc(x.siteId)}?eq=${esc(x.equipmentId)}">◈ ดูในผัง 3D</a>` : ''}`
       : x.stickerNo ? '<span class="badge op-WARNING">ยังไม่ผูกเครื่อง</span>' : '–'}${x.matchNote ? `<div class="note warn">${esc(x.matchNote)}</div>` : ''}</td>` : ''}
     ${sens ? `<td class="mono">${ipv(x.ipAddress)}</td><td class="mono">${esc(x.licenseAccount)}</td>
     <td>${esc(x.userName || '–')}<div class="note">${esc(x.userPosition)}${x.phone ? ` · ${esc(x.phone)}` : ''}</div></td>` : ''}

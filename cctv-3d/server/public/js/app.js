@@ -987,13 +987,25 @@ function renderPointPanel(key) {
       ? `<div class="alert bad">ออฟไลน์ ${down.length} รายการ: ${down.map((i) => esc(i.assetTag)).join(', ')}${down.some((i) => i.downSince) ? ` · ดับตั้งแต่ ${fmtDateTime(down.find((i) => i.downSince).downSince)}` : ''}
           <div class="note">ระบุสาเหตุ/การแก้ไขได้ที่ปุ่ม "รายงาน" › ประวัติอุปกรณ์ดับ</div></div>` : ''; })()}
     <table class="grid"><tr><th>รหัสครุภัณฑ์</th><th>ประเภท</th><th>IP</th><th>สถานะการทำงาน</th><th>Life cycle</th></tr>
-    ${p.items.map((i) => { const st = assetStatus(i); return `<tr class="${isDown(st) ? 'open' : ''}"><td><a href="#/equipment/${esc(i.equipmentId)}">${esc(i.assetTag)}</a>${can('operator') ? `<div class="acts">${(() => {
+    ${p.items.map((i) => { const st = assetStatus(i); const nsw = state.software?.get(i.equipmentId)?.length || 0; return `<tr class="${isDown(st) ? 'open' : ''}"><td><a href="#/equipment/${esc(i.equipmentId)}">${esc(i.assetTag)}</a>${nsw ? ` <span class="swbadge" title="ซอฟต์แวร์ที่ติดตั้ง">⧉ ${nsw}</span>` : ''}${can('operator') ? `<div class="acts">${(() => {
         const pend = state.changes.find((c) => c.equipment?.equipmentId === i.equipmentId);
         return pend ? `<a href="#" data-chg="${esc(pend.requestId)}">⏳ ${esc(CHG_TH[pend.changeType])}รออนุมัติ</a>`
           : `<button type="button" data-req="MOVE" data-eq="${esc(i.equipmentId)}" title="แจ้งย้ายตำแหน่ง">ย้าย</button><button type="button" data-req="REPLACE" data-eq="${esc(i.equipmentId)}" title="แจ้งเปลี่ยนเครื่องใหม่">เปลี่ยน</button><button type="button" data-req="REMOVE" data-eq="${esc(i.equipmentId)}" title="แจ้งถอดออก">ถอด</button>`;
       })()}</div>` : ''}</td><td><i class="sw" style="background:${typeColorCss(i.typeCode)}"></i>${esc(i.typeName)}</td>
       <td>${ipv(i.ip, '–')}</td><td><span class="opdot" style="background:#${(OP_COLOR[st] || OP_COLOR.UNKNOWN).toString(16).padStart(6, '0')}"></span>${esc(OP_TH[st] || st)}${i.downSince ? `<div class="note">ตั้งแต่ ${fmtDateTime(i.downSince)}</div>` : ''}</td>
       <td>${esc(LC[i.lifecycle] || i.lifecycle)}</td></tr>`; }).join('')}</table>
+    ${(() => {
+      const sw = p.items.flatMap((i) => (state.software?.get(i.equipmentId) || []).map((x) => ({ ...x, tag: i.assetTag })));
+      if (!sw.length) return '';
+      const full = sw.some((x) => x.sensitiveVisible);
+      const SWT = { INSTALLED: 'ติดตั้งแล้ว', ALLOCATED: 'รอติดตั้ง', REMOVED: 'ถอนการติดตั้ง' };
+      return `<h3>ซอฟต์แวร์ / License ที่ติดตั้ง (${sw.length})</h3>
+      <table class="grid"><tr><th>เครื่อง</th><th>ซอฟต์แวร์</th><th>สถานะ</th><th>ติดตั้ง</th>${full ? '<th>ผู้ถือครอง</th><th>บัญชี License</th>' : ''}</tr>
+      ${sw.map((x) => `<tr><td class="mono">${esc(x.tag)}</td><td>${esc(x.vendor)} ${esc(x.productName)}</td><td>${esc(SWT[x.status] || x.status)}</td>
+        <td>${x.installedOn ? esc(new Date(`${x.installedOn}T00:00:00`).toLocaleDateString('th-TH', { dateStyle: 'medium' })) : '–'}</td>
+        ${full ? `<td>${esc(x.userName || '–')}<div class="note">${esc(x.userPosition || '')}</div></td><td class="mono">${esc(x.licenseAccount || '')}</td>` : ''}</tr>`).join('')}</table>
+      <p class="note"><a href="#/software?q=${encodeURIComponent(p.items[0]?.assetTag || '')}">ดูในทะเบียนซอฟต์แวร์</a></p>`;
+    })()}
     ${can('operator') ? `<p><button type="button" id="btnAddHere">＋ แจ้งติดตั้งเพิ่มที่จุดนี้</button></p>` : ''}
     <p class="note">${Object.keys(state.status.asset || {}).length ? 'สถานะจาก RE-PING ล่าสุด' : 'กด RE-PING เพื่อตรวจสถานะครุภัณฑ์ที่มี IP'} · อุปกรณ์ที่ไม่มี IP แสดงสถานะตามทะเบียนครุภัณฑ์</p>
     <p class="note">ข้อมูลมาจากทะเบียนครุภัณฑ์ คลิกรหัสเพื่อดูรายละเอียด · ลงพื้นที่แล้วพบว่าอุปกรณ์เปลี่ยน ใช้ปุ่มแจ้งเปลี่ยนแปลงเพื่อส่งให้ Central Admin อนุมัติ</p>`;
@@ -1992,8 +2004,21 @@ async function openChanges(focusId = null) {
 }
 function openChange(id) { openChanges(id); }
 
+/** เปิดจุดติดตั้งของครุภัณฑ์ (ลิงก์ #/site/<id>?eq=<equipmentId> จากหน้าซอฟต์แวร์/ทะเบียน) */
+async function focusEquipment(siteId, eqId) {
+  for (let n = 0; n < 50 && state.siteId === siteId; n++) {
+    const p = state.assetPoints.find((x) => x.items.some((i) => i.equipmentId === eqId));
+    if (p) { select('point', p.key, true); return; }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+}
 async function loadAssetPoints(id) {
-  try { state.assetPoints = await api(`/sites/${id}/asset-points`); } catch { state.assetPoints = []; }
+  const [pts, sw] = await Promise.all([api(`/sites/${id}/asset-points`).catch(() => []),
+    api(`/v1/software?siteId=${id}&limit=5000`).then((r) => r.data).catch(() => [])]);
+  state.assetPoints = pts;
+  // ซอฟต์แวร์ / License ที่ผูกกับเครื่องในอาคารนี้ (ชื่อผู้ถือครอง IP บัญชี เซิร์ฟเวอร์ส่งให้เฉพาะ Central Admin)
+  state.software = new Map();
+  for (const x of sw) if (x.equipmentId) { if (!state.software.has(x.equipmentId)) state.software.set(x.equipmentId, []); state.software.get(x.equipmentId).push(x); }
   if (state.siteId !== id) return;
   const allItems = state.assetPoints.flatMap((p) => p.items);
   const offItems = allItems.filter((i) => isDown(assetStatus(i))).length;
@@ -2030,7 +2055,11 @@ async function route() {
   if (isAssetRoute(h) || !/^#\/(site|province|cctv)/.test(h)) { state.siteId = null; await assetRoute(isAssetRoute(h) ? h : '#/'); return; }
   const m = h.match(/^#\/(site|province)\/(\d+)/);
   try {
-    if (m?.[1] === 'site') await openSite(Number(m[2]));
+    if (m?.[1] === 'site') {
+      await openSite(Number(m[2]));
+      const eq = new URLSearchParams(h.split('?')[1] || '').get('eq');
+      if (eq) focusEquipment(Number(m[2]), eq);
+    }
     else { state.siteId = null; await showPicker(m ? Number(m[2]) : null); }
   } catch (e) {
     if (e.status === 401) return;

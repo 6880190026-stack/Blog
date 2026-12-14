@@ -567,3 +567,4 @@ fieldset.pos { border: 1px solid var(--line, #d9d6e8); border-radius: 8px; paddi
 .provgrp .tblwrap { padding: 4px 8px 8px; }
 tr.lt-BUILDING td:first-child { font-weight: 600; }
 .filters select:disabled { opacity: .55; }
+.swbadge { display: inline-block; font-size: 11px; padding: 0 5px; border-radius: 8px; background: color-mix(in srgb, var(--accent, #3b82f6) 18%, transparent); color: inherit; margin-left: 4px; }
