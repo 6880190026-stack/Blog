@@ -4,3 +4,4 @@ deploy/.env
 *.log
 deploy/gcp/config.env
 gateway/gateway.env
+deploy/gcp/config.*.env

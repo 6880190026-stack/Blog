@@ -6,9 +6,10 @@
 #   ./setup.sh
 set -euo pipefail
 cd "$(dirname "$0")"
-[ -f config.env ] || { echo "ไม่พบ config.env — คัดลอกจาก config.env.example แล้วแก้ค่า"; exit 1; }
+CONFIG="${CONFIG:-config.env}"   # ติดตั้งอีกชุด (โปรเจกต์อื่น) ได้ด้วย CONFIG=config.<ชื่อ>.env ./setup.sh
+[ -f "$CONFIG" ] || { echo "ไม่พบ $CONFIG — คัดลอกจาก config.env.example แล้วแก้ค่า"; exit 1; }
 # shellcheck disable=SC1091
-. ./config.env
+. "./$CONFIG"
 : "${PROJECT_ID:?}" "${REGION:?}" "${SERVICE:?}" "${DB_INSTANCE:?}" "${DB_TIER:?}" "${BUCKET:?}" "${ADMIN_USERNAME:?}"
 
 gc() { gcloud --project "$PROJECT_ID" --quiet "$@"; }
