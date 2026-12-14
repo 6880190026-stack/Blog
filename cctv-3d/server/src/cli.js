@@ -21,6 +21,9 @@
 //
 //   node src/cli.js software-rematch
 //       จับคู่ซอฟต์แวร์ที่ยังไม่ผูกเครื่องอีกครั้ง (หลังนำเข้าผังอาคารเพิ่ม)
+//
+//   node src/cli.js software-link <Sticker>=<เลขครุภัณฑ์> [...] [--note "เหตุผล"]
+//       ผูกซอฟต์แวร์ที่มีเลข Sticker นั้นกับเครื่องที่ระบุ (เช่น 6306-0585=C.6302-0579) บันทึก Audit ในชื่อผู้รัน
 import { pool, migrate, q } from './db.js';
 import { store } from './storage.js';
 import { hashPassword, checkPasswordPolicy } from './auth.js';
@@ -181,11 +184,27 @@ try {
   else if (cmd === 'import-batch') await importBatch(rest[0]);
   else if (cmd === 'disable-user') await disableUser(rest[0]);
   else if (cmd === 'import-software') await importSoftware(rest[0]);
-  else if (cmd === 'software-rematch') {
+  else if (cmd === 'software-link') {
+    const pairs = rest.filter((x, i) => x.includes('=') && rest[i - 1] !== '--note');
+    if (!pairs.length) throw new Error('ระบุ <Sticker>=<เลขครุภัณฑ์>');
+    const note = flag('note', '');
+    const sess = await session();
+    try {
+      for (const p of pairs) {
+        const [sticker, tag] = p.split('=').map((x) => x.trim());
+        const rows = (await sess.call('GET', `/api/v1/software?q=${encodeURIComponent(sticker)}&limit=50`)).data.filter((x) => x.stickerNo === sticker);
+        if (rows.length !== 1) { console.log(`ข้าม ${sticker}: พบ ${rows.length} รายการ`); process.exitCode = 1; continue; }
+        const body = { assetTag: tag };
+        if (note) body.note = [rows[0].note, note].filter(Boolean).join(' · ');
+        const r = (await sess.call('PATCH', `/api/v1/software/${rows[0].licenseId}`, body)).data;
+        console.log(`ผูก ${sticker} → ${r.assetTag} (${r.siteCode || '-'} · ${r.provinceName || '-'}) สถานะ ${r.status}`);
+      }
+    } finally { sess.close(); }
+  } else if (cmd === 'software-rematch') {
     const sess = await session();
     try { const r = (await sess.call('POST', '/api/v1/software/rematch', {})).data; console.log(`จับคู่ซอฟต์แวร์กับเครื่องใหม่: ตรวจ ${r.checked} รายการ ผูกเพิ่ม ${r.linked}`); } finally { sess.close(); }
   }
-  else die('คำสั่งที่มี: create-admin, disable-user, import-plan, import-batch, import-software, software-rematch');
+  else die('คำสั่งที่มี: create-admin, disable-user, import-plan, import-batch, import-software, software-rematch, software-link');
 } catch (e) {
   die(e.message);
 } finally {
