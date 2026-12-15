@@ -92,8 +92,9 @@
     <header class="topbar">
       <div class="brand"><img src="img/treasury-logo.png" alt="ตรากรมธนารักษ์" class="logo-img" width="36" height="36"><div><div class="title">กรมธนารักษ์</div><div class="subtitle">ระบบทะเบียนครุภัณฑ์และโครงสร้างพื้นฐาน</div></div></div>
       <div class="actions">
+        <button type="button" class="icon helpbtn" data-hint-toggle title="แสดง / ซ่อนคำแนะนำการใช้งานของหน้านี้" aria-label="คำแนะนำการใช้งาน">?</button>
         <span class="who" id="whoAsset"></span>
-        <button id="btnUsers2" data-role="superadmin">ผู้ใช้</button>
+        <button id="btnUsers2" data-role="superadmin" title="เพิ่มผู้ใช้ กำหนดสิทธิ์และจังหวัดที่ดูแล">ผู้ใช้</button>
         <button id="btnLogout3">ออกจากระบบ</button>
       </div>
     </header>
@@ -110,8 +111,9 @@
       <div class="brand"><img src="img/treasury-logo.png" alt="ตรากรมธนารักษ์" class="logo-img" width="36" height="36"><div><div class="title">กรมธนารักษ์</div><div class="subtitle">ผังอาคาร 3 มิติ · เลือกจังหวัดและอาคาร</div></div></div>
       <div class="actions">
         <button id="btnPlatform" title="กลับไปทะเบียนครุภัณฑ์">← ทะเบียนครุภัณฑ์</button>
+        <button type="button" class="icon helpbtn" data-hint-toggle title="แสดง / ซ่อนคำแนะนำการใช้งานของหน้านี้" aria-label="คำแนะนำการใช้งาน">?</button>
         <span class="who" id="whoPick"></span>
-        <button id="btnUsers" data-role="superadmin">ผู้ใช้</button>
+        <button id="btnUsers" data-role="superadmin" title="เพิ่มผู้ใช้ กำหนดสิทธิ์และจังหวัดที่ดูแล">ผู้ใช้</button>
         <button id="btnLogout2">ออกจากระบบ</button>
       </div>
     </header>
@@ -122,7 +124,7 @@
         <div class="list" id="provList"></div>
       </aside>
       <section class="sites">
-        <div class="sites-h"><h2 id="sitesTitle">ไซต์ทั้งหมด</h2><button id="btnArchived" data-role="superadmin" title="ไซต์ที่เก็บเข้าคลัง: กู้คืนหรือลบถาวร">ไซต์ในคลัง</button><button id="btnPlanPdf" data-role="admin" title="สร้างผัง blueprint 3 มิติและทะเบียนครุภัณฑ์จาก PDF ผังของกรมธนารักษ์">นำเข้าผัง PDF</button><button id="btnNewSite" class="primary" data-role="admin">+ เพิ่มไซต์</button></div>
+        <div class="sites-h"><h2 id="sitesTitle">ไซต์ทั้งหมด</h2><button id="btnArchived" data-role="superadmin" title="ไซต์ที่เก็บเข้าคลัง: กู้คืนหรือลบถาวร">ไซต์ในคลัง</button><button id="btnPlanPdf" data-role="admin" title="สร้างผัง blueprint 3 มิติและทะเบียนครุภัณฑ์จาก PDF ผังของกรมธนารักษ์">นำเข้าผัง PDF</button><button id="btnNewSite" class="primary" data-role="admin" title="สร้างอาคารใหม่ แล้วอัปโหลดผังและนำเข้าทะเบียน">+ เพิ่มไซต์</button></div>
         <div id="siteCards" class="cards"></div>
       </section>
     </div>
@@ -148,21 +150,22 @@
       </div>
       <div class="actions">
         <span class="mode" id="modeBadge">โหมดจำลอง</span>
-        <button id="btnPing" class="primary" data-role="operator">RE-PING</button>
-        <button id="btnImport" data-role="admin">IMPORT EXCEL</button>
-        <button id="btnExport">EXPORT EXCEL</button>
-        <button id="btnPlans" data-role="admin" title="ขั้นที่ 2: อัปโหลดผังรายชั้น">ผังรายชั้น</button>
-        <button id="btnDetect" data-role="admin" title="E2: นำเข้าผลที่ Gemini อ่านจากผัง">นำเข้าผลอ่านผัง</button>
-        <label class="toggle" data-role="admin" title="ขั้นที่ 6: ลากจุดและปรับทิศกล้อง">
+        <button id="btnPing" class="primary" data-role="operator" title="ตรวจสถานะเครื่องที่มี IP ผ่าน Gateway ของสำนักงาน ผลแสดงเป็นสีบนผัง">RE-PING</button>
+        <button id="btnImport" data-role="admin" title="นำเข้าทะเบียนกล้องและอุปกรณ์ของอาคารนี้จากไฟล์ Excel">IMPORT EXCEL</button>
+        <button id="btnExport" title="ส่งออกทะเบียนของอาคารนี้เป็น Excel">EXPORT EXCEL</button>
+        <button id="btnPlans" data-role="admin" title="อัปโหลดหรือเปลี่ยนภาพผังของแต่ละชั้น">ผังรายชั้น</button>
+        <button id="btnDetect" data-role="admin" title="นำเข้าตำแหน่งอุปกรณ์ที่อ่านได้จากภาพผัง (ไฟล์ JSON)">นำเข้าผลอ่านผัง</button>
+        <label class="toggle" data-role="admin" title="เปิดเพื่อลากย้ายจุดกล้อง/ตู้ Rack และปรับทิศกล้อง แล้วกดบันทึก">
           <input type="checkbox" id="chkEdit"> โหมดแก้ไข
         </label>
-        <button id="btnSave" class="primary" hidden>บันทึก</button>
+        <button id="btnSave" class="primary" hidden title="บันทึกตำแหน่งที่แก้เป็นเวอร์ชันใหม่ของทะเบียน">บันทึก</button>
         <button id="btnHistory" title="เวอร์ชันทะเบียนและบันทึกการใช้งาน">ประวัติ</button>
         <button id="btnChanges" title="คำขอย้าย/เปลี่ยน/ติดตั้งเพิ่ม/ถอดอุปกรณ์จากหน้างาน รอ Central Admin อนุมัติ">คำขอเปลี่ยนแปลง <span id="chgCount" class="cnt" hidden>0</span></button>
         <button id="btnPrint" title="พิมพ์ผัง 2D ฉบับปรับปรุงตามทะเบียนปัจจุบัน (บันทึกเป็น PDF ได้)">พิมพ์ผัง</button>
         <button id="btnReports" title="รายงาน Excel / PDF และประวัติอุปกรณ์ดับ (SLA)">รายงาน</button>
         <button id="btnAlerts" class="bell" title="ศูนย์แจ้งเตือน">🔔 <span id="alertCount">0</span></button>
         <button id="btnSettings" class="icon" data-role="admin" title="ตั้งค่าไซต์ / Gateway">⚙</button>
+        <button type="button" class="icon helpbtn" data-hint-toggle title="แสดง / ซ่อนคำแนะนำการใช้งานของหน้านี้" aria-label="คำแนะนำการใช้งาน">?</button>
         <span class="who" id="whoSite"></span>
         <button id="btnLogout" class="icon" title="ออกจากระบบ">⎋</button>
       </div>
@@ -171,7 +174,7 @@
 
     <main class="layout">
       <aside class="left">
-        <input type="search" id="search" placeholder="ค้นหาชื่อ, IP, STK …">
+        <input type="search" id="search" placeholder="ค้นหาชื่อ, IP, STK …" title="พิมพ์ชื่อ IP หรือเลขครุภัณฑ์ รายการและผังจะกรองตามทันที">
         <div class="floors viewtools" id="viewTools"></div>
         <div class="floors" id="floorTabs"></div>
         <div class="list" id="deviceList"></div>

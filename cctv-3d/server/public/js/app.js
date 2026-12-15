@@ -6,6 +6,7 @@ import { mountAssets, route as assetRoute, isAssetRoute, openPlanImport } from '
 import { parseCablePath } from './register.js';
 import { typeColor, typeColorCss, TYPE_LABEL } from './type-colors.js';
 import { makeDeviceModel } from './device-models.js';
+import * as hints from './hints.js';
 
 // ------------------------------------------------------------------ ค่าคงที่
 const FLOOR_GAP = 11;               // ระยะห่างระหว่างชั้นในฉาก (หน่วยฉาก = เมตรตามแนวราบ)
@@ -1733,6 +1734,7 @@ function applyRoles() {
   $('whoPick').textContent = who;
   $('whoSite').textContent = who;
   $('whoAsset').textContent = who;
+  hints.setUser(state.me);
 }
 
 // ------------------------------------------------------------------ เลือกจังหวัด / ไซต์
@@ -2055,7 +2057,12 @@ async function route() {
     state.dirty = false;
   }
   currentHash = h;
-  if (isAssetRoute(h) || !/^#\/(site|province|cctv)/.test(h)) { state.siteId = null; await assetRoute(isAssetRoute(h) ? h : '#/'); return; }
+  if (isAssetRoute(h) || !/^#\/(site|province|cctv)/.test(h)) {
+    state.siteId = null;
+    hints.page(isAssetRoute(h) ? h : '#/');   // ตั้งก่อน: หน้าที่วาดใหม่จะใส่การ์ดคำแนะนำให้เอง
+    await assetRoute(isAssetRoute(h) ? h : '#/');
+    return;
+  }
   const m = h.match(/^#\/(site|province)\/(\d+)/);
   try {
     if (m?.[1] === 'site') {
@@ -2064,6 +2071,7 @@ async function route() {
       if (eq) focusEquipment(Number(m[2]), eq);
     }
     else { state.siteId = null; await showPicker(m ? Number(m[2]) : null); }
+    hints.page(h);
   } catch (e) {
     if (e.status === 401) return;
     log(e.message, 'bad');

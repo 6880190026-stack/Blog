@@ -11,6 +11,7 @@ const LT_TH = { SITE: 'ไซต์', BUILDING: 'อาคาร', FLOOR: 'ช�
 const ACTION_TH = { CREATE: 'สร้าง', UPDATE: 'แก้ไข', DELETE: 'ลบ', STATUS_CHANGE: 'เปลี่ยนสถานะ', TRANSFER: 'โอนย้าย', IMPORT: 'นำเข้า', EXPORT: 'ส่งออก' };
 
 import { typeColorCss } from './type-colors.js';
+import { refresh as hintRefresh } from './hints.js';
 
 let H; // helper จาก app.js: { esc, showDialog, onDialogClose, me, provinces, show }
 const st = { meta: null, ref: null, lastList: '#/equipment' };
@@ -83,7 +84,7 @@ function locLevels(locs) {
 const refOptions = (list, idKey, label, sel, blank = '— ไม่ระบุ —') => `<option value="">${esc(blank)}</option>`
   + list.filter((x) => x.isActive !== false || x[idKey] === sel).map((x) => `<option value="${x[idKey]}" ${x[idKey] === sel ? 'selected' : ''}>${esc(label(x))}</option>`).join('');
 
-function main(html) { $('assetMain').innerHTML = html; $('assetMain').scrollTop = 0; }
+function main(html) { $('assetMain').innerHTML = html; $('assetMain').scrollTop = 0; hintRefresh(); }
 function setNav(key) {
   document.querySelectorAll('#sideNav [data-nav]').forEach((a) => a.classList.toggle('sel', a.dataset.nav === key));
 }
