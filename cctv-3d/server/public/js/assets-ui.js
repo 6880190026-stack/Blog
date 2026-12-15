@@ -1154,7 +1154,7 @@ async function reqDetail(id) {
 const UUID_RE = '[0-9a-fA-F-]{36}';
 /** คืน true ถ้าเป็นเส้นทางของโมดูลสินทรัพย์ */
 export function isAssetRoute(h) {
-  return h === '' || h === '#' || h === '#/' || /^#\/(equipment|locations|reference|audit|inventory|changes|software|issues)(\/|\?|$)/.test(h);
+  return h === '' || h === '#' || h === '#/' || /^#\/(equipment|locations|reference|audit|inventory|changes|software|issues)(\/|\?|#|$)/.test(h);
 }
 export async function route(h, force = false) {
   void force;
