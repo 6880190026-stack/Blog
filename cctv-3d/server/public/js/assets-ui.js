@@ -1196,7 +1196,6 @@ function renderNav() {
     ['sw', '#/software', '⧉', 'ซอฟต์แวร์ / License <span id="navSw" class="cnt" hidden title="License หมดอายุแล้วหรือจะหมดใน 30 วัน"></span>'],
     ['inv', '#/inventory', '▤', 'เบิก-ยืม-คืน'],
     ['chg', '#/changes', '⇄', 'คำขอเปลี่ยนแปลง <span id="navChg" class="cnt" hidden></span>'],
-    ...(isCentral() ? [['iss', '#/issues', '⚠', 'ตรวจปัญหาล่วงหน้า <span id="navIss" class="cnt" hidden title="ปัญหาระดับวิกฤต"></span>']] : []),
     ['ref', '#/reference', '⚑', 'ข้อมูลอ้างอิง'],
     ['cctv', '#/cctv', '◈', 'ผังอาคาร 3 มิติ'],
     ...(perm('audit.read') && !me.province_ids ? [['audit', '#/audit', '✎', 'Audit Log']] : []),
@@ -1205,7 +1204,6 @@ function renderNav() {
   $('sideNav').innerHTML = items.map(([k, href, ic, t]) => `<a data-nav="${k}" href="${href}"><span class="ic">${ic}</span>${t}</a>`).join('')
     + `<div class="soon">ระยะถัดไป<br>${later.map((x) => `<span>${x}</span>`).join('')}</div>`;
   api('/change-requests?status=PENDING&limit=1').then((r) => { const b = $('navChg'); if (b) { b.textContent = r.meta.pending; b.hidden = !r.meta.pending; } }).catch(() => {});
-  if (isCentral()) api('/health/summary').then((r) => { const b = $('navIss'); if (b) { b.textContent = r.data.critical; b.hidden = !r.data.critical; } }).catch(() => {});
   api('/software/expiry?limit=1').then((r) => { const b = $('navSw'), n = r.data.expired + r.data.d30; if (b) { b.textContent = n; b.hidden = !n; } }).catch(() => {});
 }
 
@@ -1416,7 +1414,7 @@ function ipCheck(v, equipmentId, box) {
   }, 400);
 }
 async function issuesPage(h) {
-  setNav('iss');
+  setNav('dash');   // เปิดจากแถวแจ้งเตือนบนแดชบอร์ด (ไม่มีเมนูแยก)
   if (!isCentral()) { main('<div class="alert bad">การตรวจปัญหาล่วงหน้าใช้ได้เฉพาะ Central Admin</div>'); return; }
   const qs = parseHashQuery(h.split('#').slice(0, 2).join('#'));
   const provs = H.provinces();
