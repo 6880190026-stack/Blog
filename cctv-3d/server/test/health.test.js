@@ -34,7 +34,7 @@ if (!process.env.TEST_DATABASE_URL) {
       if (set) cookie = set.split(';')[0];
       return { status: res.status, body: await res.json().catch(() => null) };
     };
-    return { call, login: (u, pw) => call('POST', '/api/auth/login', { username: u, password: pw }) };
+    return { call, cookie: () => cookie, login: (u, pw) => call('POST', '/api/auth/login', { username: u, password: pw }) };
   };
   const admin = client(), pa = client(), am = client();
   const V = '/api/v1';
@@ -95,6 +95,26 @@ if (!process.env.TEST_DATABASE_URL) {
     assert.ok(r.body.data.critical >= 4);
     const s = (await admin.call('GET', `${V}/health/summary`)).body.data;
     assert.equal(s.critical, r.body.data.critical);
+  });
+
+  test('ชื่ออาคาร/จังหวัด/สถานที่ภาษาไทย และส่งออก Excel', async () => {
+    const c = Object.fromEntries((await admin.call('GET', `${V}/health/issues`)).body.data.checks.map((x) => [x.code, x]));
+    const it = c.ip_subnet.items[0];
+    assert.equal(it.siteName, 'ธนารักษ์พื้นที่กระบี่');
+    assert.equal(it.provinceName, 'กระบี่');
+    assert.equal(it.locationName, 'อาคาร KBI');
+    assert.equal(c.flapping.items[0].siteName, 'ธนารักษ์พื้นที่กระบี่');
+    const res = await fetch(`${base}${V}/health/export`, { headers: { Cookie: admin.cookie() } });
+    assert.equal(res.status, 200);
+    const ExcelJS = (await import('exceljs')).default;
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(Buffer.from(await res.arrayBuffer()));
+    const ws = wb.getWorksheet('รายการปัญหา');
+    assert.equal(ws.getRow(1).getCell(5).value, 'อาคาร');
+    const rows = ws.getSheetValues().slice(2).filter(Boolean);
+    assert.ok(rows.some((r) => r[5] === 'ธนารักษ์พื้นที่กระบี่' && r[8] === 'C.6600-0099'));
+    assert.ok(wb.getWorksheet('สรุป'));
+    assert.equal((await fetch(`${base}${V}/health/export`, { headers: { Cookie: pa.cookie() } })).status, 403);
   });
 
   test('ตรวจ IP ก่อนบันทึก', async () => {

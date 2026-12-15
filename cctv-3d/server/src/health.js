@@ -3,6 +3,7 @@
 //   GET /api/v1/health/summary          เฉพาะจำนวน (ใช้กับป้ายแจ้งเตือนที่เมนูและแดชบอร์ด)
 //   GET /api/v1/health/ip-check?ip=     IP นี้ใช้อยู่ที่ไหนบ้าง (ตรวจก่อนบันทึก)
 import express from 'express';
+import ExcelJS from 'exceljs';
 import { q } from './db.js';
 import { isCentralAdmin } from './changes.js';
 
@@ -116,8 +117,60 @@ export async function runChecks({ provinceId = null, itemsLimit = MAX_ITEMS } = 
   add('no_position', 'ครุภัณฑ์ที่ยังไม่มีตำแหน่งบนผัง', 'info', 'วางตำแหน่งด้วยคำขอย้ายตำแหน่งจากผัง 3 มิติ',
     nopos, (r) => ({ equipmentId: r.equipment_id, assetTag: r.asset_tag, siteCode: r.site_code, detail: r.type_code }));
 
+  await addNames(checks);
   const sum = (sev) => checks.filter((c) => c.severity === sev).reduce((a, c) => a + c.count, 0);
   return { generatedAt: new Date().toISOString(), critical: sum('critical'), warning: sum('warning'), info: sum('info'), checks };
+}
+
+/** เติมชื่อภาษาไทย: จังหวัด อาคาร และสถานที่ของเครื่อง ให้ทุกรายการ */
+async function addNames(checks) {
+  const items = checks.flatMap((c) => c.items);
+  const eqIds = [...new Set(items.map((x) => x.equipmentId).filter(Boolean))];
+  const eqMap = new Map();
+  if (eqIds.length) {
+    const rows = (await q(`${EQ} SELECT eq.equipment_id, eq.site_code, l.location_name, p.name AS province_name FROM eq
+      LEFT JOIN equipment e ON e.equipment_id = eq.equipment_id LEFT JOIN locations l ON l.location_id = e.location_id
+      LEFT JOIN provinces p ON p.id = eq.province_id WHERE eq.equipment_id = ANY($1::uuid[])`, [eqIds])).rows;
+    rows.forEach((r) => eqMap.set(String(r.equipment_id), r));
+  }
+  const siteMap = new Map((await q(`SELECT s.code, s.name, p.name AS province_name FROM sites s LEFT JOIN provinces p ON p.id = s.province_id`)).rows
+    .map((r) => [r.code, r]));
+  for (const x of items) {
+    const e = x.equipmentId ? eqMap.get(String(x.equipmentId)) : null;
+    if (!x.siteCode && e?.site_code) x.siteCode = e.site_code;
+    const st = x.siteCode ? siteMap.get(x.siteCode) : null;
+    x.siteName = st?.name || null;
+    x.locationName = e?.location_name || null;
+    x.provinceName = e?.province_name || st?.province_name || null;
+  }
+}
+
+const SEV_TH = { critical: 'วิกฤต', warning: 'เตือน', info: 'ข้อมูลไม่ครบ' };
+
+/** ผลตรวจทั้งหมดเป็นไฟล์ Excel: ชีตสรุป + ชีตรายการปัญหา (ไม่จำกัดจำนวน) */
+async function writeIssuesXlsx(res, data) {
+  const wb = new ExcelJS.Workbook();
+  const s1 = wb.addWorksheet('สรุป');
+  s1.columns = [{ header: 'ระดับ', width: 14 }, { header: 'หมวดปัญหา', width: 46 }, { header: 'จำนวน', width: 10 }, { header: 'วิธีแก้', width: 90 }];
+  s1.getRow(1).font = { bold: true };
+  data.checks.forEach((c) => s1.addRow([SEV_TH[c.severity], c.title, c.count, c.hint]));
+  s1.addRow([]);
+  s1.addRow(['ตรวจเมื่อ', new Date(data.generatedAt).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' })]);
+  const ws = wb.addWorksheet('รายการปัญหา', { views: [{ state: 'frozen', ySplit: 1 }] });
+  ws.columns = [['ลำดับ', 7], ['ระดับ', 12], ['หมวดปัญหา', 40], ['จังหวัด', 16], ['อาคาร', 40], ['รหัสอาคาร', 12], ['สถานที่', 34],
+    ['เครื่อง / รหัส', 18], ['IP', 15], ['รายละเอียด', 60], ['วันที่', 18]].map(([header, width]) => ({ header, width }));
+  ws.getRow(1).font = { bold: true };
+  let n = 0;
+  for (const c of data.checks) for (const x of c.items) {
+    const d = x.since ? new Date(x.since).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' }) : x.date || '';
+    ws.addRow([++n, SEV_TH[c.severity], c.title, x.provinceName || '', x.siteName || '', x.siteCode || '', x.locationName || '',
+      x.assetTag || '', x.ip || '', x.detail || '', d]);
+  }
+  ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: ws.columns.length } };
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="issues-${new Date().toISOString().slice(0, 10)}.xlsx"`);
+  await wb.xlsx.write(res);
+  res.end();
 }
 
 export function createHealthRouter({ ok, ApiError }) {
@@ -137,6 +190,7 @@ export function createHealthRouter({ ok, ApiError }) {
     return data;
   };
   r.get('/issues', async (req, res) => ok(req, res, await cached(req)));
+  r.get('/export', async (req, res) => writeIssuesXlsx(res, await runChecks({ provinceId: prov(req), itemsLimit: Infinity })));
   r.get('/summary', async (req, res) => {
     const x = await cached(req);
     ok(req, res, { critical: x.critical, warning: x.warning, info: x.info,

@@ -1423,9 +1423,9 @@ async function issuesPage(h) {
   const r = (await api(`/health/issues?${new URLSearchParams([...(pid ? [['provinceId', pid]] : []), ...(issuesPage.refresh ? [['refresh', '1']] : [])])}`)).data;
   issuesPage.refresh = false;
   const item = (x) => `<tr><td>${x.equipmentId ? `<a href="#/equipment/${esc(x.equipmentId)}">${esc(x.assetTag)}</a>` : x.siteId ? `<a href="#/site/${esc(x.siteId)}">${esc(x.assetTag || '')}</a>` : `<span class="mono">${esc(x.assetTag || '')}</span>`}</td>
-    <td>${esc(x.siteCode || '–')}</td><td class="mono">${x.ip ? ipv(x.ip) : '–'}</td>
+    <td>${x.siteName ? `${esc(x.siteName)}<div class="note">${esc([x.provinceName, x.siteCode].filter(Boolean).join(' · '))}</div>` : esc(x.siteCode || x.provinceName || '–')}${x.locationName ? `<div class="note">${esc(x.locationName)}</div>` : ''}</td><td class="mono">${x.ip ? ipv(x.ip) : '–'}</td>
     <td>${esc(x.detail || '')}${x.since ? `<div class="note">ตั้งแต่ ${fmtDT(x.since)}</div>` : ''}${x.date ? `<div class="note">${fmtD(x.date)}</div>` : ''}</td></tr>`;
-  main(`<div class="page-h"><h1>ตรวจปัญหาล่วงหน้า</h1><div class="actions"><button id="issRe">ตรวจอีกครั้ง</button></div></div>
+  main(`<div class="page-h"><h1>ตรวจปัญหาล่วงหน้า</h1><div class="actions"><a class="btnlink" href="api/v1/health/export${pid ? `?provinceId=${esc(pid)}` : ''}" download>EXPORT EXCEL</a><button id="issRe">ตรวจอีกครั้ง</button></div></div>
     <p class="note">ตรวจเมื่อ ${fmtDT(r.generatedAt)} · ระบบสแกนทะเบียนครุภัณฑ์ ทะเบียนซอฟต์แวร์ และประวัติอุปกรณ์ดับ ทุกจังหวัด · เห็นเฉพาะ Central Admin</p>
     <div class="kpis">
       <div class="kpi ${r.critical ? 'bad' : 'ok'}"><span class="k">วิกฤต</span><span class="v">${r.critical}</span></div>
@@ -1436,7 +1436,7 @@ async function issuesPage(h) {
     ${r.checks.map((c) => `<details class="box issue" id="${esc(c.code)}" ${c.count && c.severity !== 'info' ? 'open' : ''}>
       <summary><span class="badge ${c.count ? `sev-${c.severity}` : ''}">${SEV[c.severity][0]}</span> <b>${esc(c.title)}</b> <span class="cnt">${c.count}</span></summary>
       <p class="note">${esc(c.hint)}</p>
-      ${c.count ? `<div class="tablewrap"><table class="grid"><tr><th>เครื่อง / รหัส</th><th>อาคาร</th><th>IP</th><th>รายละเอียด</th></tr>${c.items.map(item).join('')}</table></div>
+      ${c.count ? `<div class="tablewrap"><table class="grid"><tr><th>เครื่อง / รหัส</th><th>อาคาร / สถานที่</th><th>IP</th><th>รายละเอียด</th></tr>${c.items.map(item).join('')}</table></div>
         ${c.count > c.items.length ? `<p class="note">แสดง ${c.items.length} จาก ${c.count} รายการ</p>` : ''}` : '<p class="note">ไม่พบปัญหา ✓</p>'}
     </details>`).join('')}`);
   $('issProv').onchange = (e) => { location.hash = `#/issues${e.target.value ? `?provinceId=${e.target.value}` : ''}`; };
