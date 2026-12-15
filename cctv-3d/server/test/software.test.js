@@ -220,6 +220,38 @@ if (!process.env.TEST_DATABASE_URL) {
     const v = (await viewer.call('GET', `${V}/software?limit=100`)).body.data.find((y) => y.licenseId === x.licenseId);
     assert.ok(!/192\.168/.test(v.matchNote), 'ผู้ใช้อื่นไม่เห็น IP ในหมายเหตุ');
   });
+
+  test('ไฟล์รอบใหม่: บัญชีที่เคยรอติดตั้งได้ Sticker → ปรับรายการเดิม คงการผูกเครื่องเอง ไม่ลบค่าที่ไฟล์ไม่มี อ่านวันหมดอายุ', async () => {
+    const before = Number((await pool.query('SELECT count(*) FROM software_licenses')).rows[0].count);
+    const manual = (await admin.call('GET', `${V}/software?q=KBI-SW-010`)).body.data[0];
+    assert.equal(manual.assetTag, 'NB.6601-0001');                    // ผูกเองไว้ในการทดสอบก่อนหน้า
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('ส่วนภูมิภาค');
+    ws.addRow(['ลำดับ', 'พื้นที่', 'หน่วยงาน', 'ที่อยู่', 'ประเภทรายการ', 'ยี่ห้อ', 'รุ่น', 'Sticker No.\n(ใช้ที่เครื่อง)', 'IP Address', 'E-Mail', 'ผู้ใช้งาน', 'วันที่ติดตั้ง', 'วันที่ติดตั้ง']);
+    const o = ['ภูมิภาค', 'สำนักงานธนารักษ์พื้นที่กระบี่', 'จ.กระบี่', 'โปรแกรมจัดการไฟล์ประเภท PDF', 'Adobe', 'Acobat Pro for teams'];
+    ws.addRow([1, ...o, '6302-0311', '10.169.11.116', 'KBI-SW-007@outlook.com', '', '21 พฤษภาคม 2569', new Date(Date.UTC(2570, 4, 21))]);
+    ws.addRow([2, ...o, '6601-0001', '', 'KBI-SW-010@outlook.com', '', '21 พฤษภาคม 2569', new Date(Date.UTC(2570, 4, 21))]);
+    ws.addRow([3, ...o, '6306-0155', '', 'KBI-SW-012@outlook.com', 'นาย ค', '1 มิถุนายน 2569', new Date(Date.UTC(2570, 5, 1))]);
+    const up = await upload(admin, wb);
+    assert.equal(up.status, 200, JSON.stringify(up.body));
+    const r = up.body.data;
+    assert.equal(r.errors.length, 0, JSON.stringify(r.errors));
+    assert.equal(r.created, 0, 'ไม่สร้างรายการซ้ำ');
+    assert.equal(r.nowInstalled, 1);
+    assert.equal(Number((await pool.query('SELECT count(*) FROM software_licenses')).rows[0].count), before);
+    const by = async (q) => (await admin.call('GET', `${V}/software?q=${q}`)).body.data[0];
+    const a = await by('KBI-SW-007');
+    assert.equal(a.userName, 'นาย ก', 'ผู้ใช้ว่างในไฟล์ใหม่ = คงค่าเดิม');
+    assert.equal(a.phone, '0912584269');
+    assert.equal(a.expiresOn, '2027-05-21', 'ปี พ.ศ. ในช่องวันที่ของ Excel');
+    assert.equal((await by('KBI-SW-010')).assetTag, 'NB.6601-0001', 'คงการผูกเครื่องเอง');
+    const c = await by('KBI-SW-012');
+    assert.equal(c.status, 'INSTALLED');
+    assert.equal(c.stickerNo, '6306-0155');
+    assert.equal(c.assetTag, 'C.6306-0155');
+    const exp = (await admin.call('GET', `${V}/software?expiring=36500`)).body.meta.total;
+    assert.equal(exp, 3);
+  });
 }
 
 // ประกาศท้ายไฟล์: ให้ import ของ software.js เกิดหลังตั้งค่า env ทั้งหมดแล้ว

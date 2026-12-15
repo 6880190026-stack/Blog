@@ -1227,11 +1227,18 @@ async function changesPage(h) {
 const SW_TH = { INSTALLED: 'ติดตั้งแล้ว', ALLOCATED: 'รอติดตั้ง', REMOVED: 'ถอนการติดตั้ง' };
 /** ชื่อผู้ถือครอง IP และบัญชี License เห็นได้เฉพาะ Central Admin (เซิร์ฟเวอร์ไม่ส่งค่ามาให้ผู้ใช้อื่น) */
 const isCentral = () => H.me().role === 'admin' && !H.me().province_ids;
+/** วันหมดอายุ License: แดง = หมดแล้ว, ส้ม = เหลือไม่เกิน 60 วัน */
+function swExpiry(d) {
+  if (!d) return '–';
+  const days = Math.round((new Date(`${d}T00:00:00`) - new Date(new Date().toDateString())) / 864e5);
+  const cls = days < 0 ? 'op-ERROR' : days <= 60 ? 'op-WARNING' : '';
+  return `${fmtD(d)}${cls ? `<div><span class="badge ${cls}">${days < 0 ? 'หมดอายุแล้ว' : `อีก ${days} วัน`}</span></div>` : ''}`;
+}
 function swTable(rows, { eqCols = true } = {}) {
   const canW = perm('equipment.write');
   const sens = isCentral();
   return `<div class="tablewrap"><table class="grid sw"><tr>${eqCols ? '<th>จังหวัด / อาคาร</th><th>หน่วยงาน</th>' : ''}<th>ซอฟต์แวร์</th><th>Sticker</th>
-    ${eqCols ? '<th>เครื่องในทะเบียน</th>' : ''}${sens ? '<th>IP</th><th>บัญชี License</th><th>ผู้ถือครอง</th>' : ''}<th>ติดตั้ง</th><th>สถานะ</th>${canW ? '<th></th>' : ''}</tr>
+    ${eqCols ? '<th>เครื่องในทะเบียน</th>' : ''}${sens ? '<th>IP</th><th>บัญชี License</th><th>ผู้ถือครอง</th>' : ''}<th>ติดตั้ง</th><th>หมดอายุ</th><th>สถานะ</th>${canW ? '<th></th>' : ''}</tr>
   ${rows.map((x) => `<tr>${eqCols ? `<td>${esc(x.provinceName || '–')}<div class="note">${esc(x.siteCode || '')}</div></td><td>${esc(x.orgUnitName)}</td>` : ''}
     <td>${esc(x.vendor)} ${esc(x.productName)}<div class="note">${esc(x.category)}</div></td><td class="mono">${esc(x.stickerNo || '–')}</td>
     ${eqCols ? `<td>${x.equipmentId ? `<a href="#/equipment/${esc(x.equipmentId)}">${esc(x.assetTag)}</a><div class="note">${esc(x.locationName || '')}</div>
@@ -1239,7 +1246,7 @@ function swTable(rows, { eqCols = true } = {}) {
       : x.stickerNo ? '<span class="badge op-WARNING">ยังไม่ผูกเครื่อง</span>' : '–'}${x.matchNote ? `<div class="note warn">${esc(x.matchNote)}</div>` : ''}</td>` : ''}
     ${sens ? `<td class="mono">${ipv(x.ipAddress)}</td><td class="mono">${esc(x.licenseAccount)}</td>
     <td>${esc(x.userName || '–')}<div class="note">${esc(x.userPosition)}${x.phone ? ` · ${esc(x.phone)}` : ''}</div></td>` : ''}
-    <td>${fmtD(x.installedOn)}</td><td><span class="chgst ${x.status === 'INSTALLED' ? 'APPROVED' : x.status === 'ALLOCATED' ? 'PENDING' : 'CANCELLED'}">${SW_TH[x.status]}</span></td>
+    <td>${fmtD(x.installedOn)}</td><td>${swExpiry(x.expiresOn)}</td><td><span class="chgst ${x.status === 'INSTALLED' ? 'APPROVED' : x.status === 'ALLOCATED' ? 'PENDING' : 'CANCELLED'}">${SW_TH[x.status]}</span></td>
     ${canW ? `<td class="acts"><button data-swedit="${esc(x.licenseId)}">แก้ไข</button></td>` : ''}</tr>`).join('')}</table></div>`;
 }
 let swRows = [];
@@ -1259,6 +1266,7 @@ async function swEdit(id, reload) {
     <label>โทรศัพท์ <input id="swPhone" value="${esc(x.phone)}"></label>
     <label>IP Address <input id="swIp" value="${esc(x.ipAddress)}"></label>` : ''}
     <label>วันที่ติดตั้ง <input type="date" id="swDate" value="${esc(x.installedOn || '')}"></label>
+    <label>วันที่สิ้นสุด (หมดอายุ) <input type="date" id="swExp" value="${esc(x.expiresOn || '')}"></label>
     <label>หมายเหตุ <input id="swNote" value="${esc(x.note)}"></label>
     <div id="swErr"></div></div>`, [['del', 'ลบรายการ'], ['save', 'บันทึก']]);
   H.onDialogClose(async (v) => {
@@ -1268,7 +1276,7 @@ async function swEdit(id, reload) {
         await api(`/software/${id}`, { method: 'DELETE' });
         flash('ลบแล้ว');
       } else if (v === 'save') {
-        const body = { status: $('swSt').value, installedOn: $('swDate').value, note: $('swNote').value };
+        const body = { status: $('swSt').value, installedOn: $('swDate').value, expiresOn: $('swExp').value, note: $('swNote').value };
         if (x.sensitiveVisible) Object.assign(body, { userName: $('swUser').value, userPosition: $('swPos').value, phone: $('swPhone').value, ipAddress: $('swIp').value });
         if ($('swTag').value.trim() !== (x.assetTag || '')) body.assetTag = $('swTag').value.trim();
         await api(`/software/${id}`, { method: 'PATCH', body });
@@ -1282,13 +1290,14 @@ async function softwarePage(h) {
   setNav('sw');
   const qs = parseHashQuery(h);
   const params = new URLSearchParams();
-  for (const k of ['q', 'provinceId', 'status', 'linked', 'product']) if (qs.get(k)) params.set(k, qs.get(k));
+  for (const k of ['q', 'provinceId', 'status', 'linked', 'product', 'expiring']) if (qs.get(k)) params.set(k, qs.get(k));
   params.set('limit', '2000');
-  const [list, sum] = await Promise.all([api(`/software?${params}`), api(`/software/summary?${new URLSearchParams([...params].filter(([k]) => k !== 'limit' && k !== 'status' && k !== 'linked'))}`)]);
+  const [list, sum] = await Promise.all([api(`/software?${params}`), api(`/software/summary?${new URLSearchParams([...params].filter(([k]) => k !== 'limit' && k !== 'status' && k !== 'linked' && k !== 'expiring'))}`)]);
   swRows = list.data;
   const provs = H.provinces().filter((p) => !H.me().province_ids || H.me().province_ids.includes(p.id));
   const tot = sum.data.reduce((a, x) => ({ total: a.total + x.total, installed: a.installed + x.installed, allocated: a.allocated + x.allocated,
-    linked: a.linked + x.linked, unlinked: a.unlinked + x.unlinked }), { total: 0, installed: 0, allocated: 0, linked: 0, unlinked: 0 });
+    linked: a.linked + x.linked, unlinked: a.unlinked + x.unlinked, expired: a.expired + x.expired, expiring: a.expiring + x.expiring }),
+  { total: 0, installed: 0, allocated: 0, linked: 0, unlinked: 0, expired: 0, expiring: 0 });
   const link = (k, v) => { const n = new URLSearchParams(params); n.delete('limit'); if (v) n.set(k, v); else n.delete(k); return `#/software${n.toString() ? `?${n}` : ''}`; };
   const canW = perm('equipment.write');
   main(`<div class="page-h"><h1>ซอฟต์แวร์ / ใบอนุญาตใช้งาน (License)</h1>
@@ -1302,6 +1311,7 @@ async function softwarePage(h) {
       <a class="kpi" href="${link('status', 'ALLOCATED')}"><span class="k">จัดสรรแล้ว รอติดตั้ง</span><span class="v">${tot.allocated}</span></a>
       <a class="kpi" href="${link('linked', 'true')}"><span class="k">ผูกกับเครื่องแล้ว</span><span class="v">${tot.linked}</span></a>
       <a class="kpi ${tot.unlinked ? 'warn' : ''}" href="${link('linked', 'false')}"><span class="k">มี Sticker แต่ไม่พบเครื่อง</span><span class="v">${tot.unlinked}</span></a>
+      <a class="kpi ${tot.expired ? 'bad' : tot.expiring ? 'warn' : ''}" href="${link('expiring', '60')}"><span class="k">หมดอายุแล้ว / ใน 60 วัน</span><span class="v">${tot.expired} / ${tot.expiring}</span></a>
     </div>
     <div class="filters">
       <input id="swQ" placeholder="${isCentral() ? 'ค้นหา Sticker, เลขครุภัณฑ์, อีเมล, ผู้ถือครอง, หน่วยงาน, IP' : 'ค้นหา Sticker, เลขครุภัณฑ์, หน่วยงาน'}" value="${esc(qs.get('q') || '')}">

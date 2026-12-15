@@ -41,6 +41,7 @@ const HEADERS = [
   ['user', /^ผู้ใช้งาน$|^ผู้ใช้$/],
   ['position', /^ตำแหน่ง$/],
   ['installedOn', /^วันที่ติดตั้ง$/],
+  ['expiresOn', /^วันที่สิ้นสุด$|^วันสิ้นสุด|^วันหมดอายุ|^หมดอายุ$/],
   ['phone', /^โทรศัพท์$|^เบอร์โทร/],
   ['status', /^สถานะ$/],
   ['note', /^หมายเหตุ$/],
@@ -66,9 +67,13 @@ const clean = (v) => cellText(v).replace(/\s+/g, ' ').trim();
 
 /** วันที่: Date ของ Excel, YYYY-MM-DD, D/M/YYYY (พ.ศ. หรือ ค.ศ.), "20 พฤษภาคม 2569", "20 พ.ค. 69" */
 export function parseThaiDate(v) {
-  if (v instanceof Date) return v.toISOString().slice(0, 10);
+  if (v instanceof Date) {
+    // Excel ที่พิมพ์ปี พ.ศ. ลงช่องวันที่ จะได้ปี 25xx → แปลงเป็น ค.ศ.
+    const y = v.getUTCFullYear();
+    return (y > 2400 ? new Date(Date.UTC(y - 543, v.getUTCMonth(), v.getUTCDate())) : v).toISOString().slice(0, 10);
+  }
   const x = clean(v);
-  if (!x) return null;
+  if (!x || /^[-–—.]+$|^n\/?a$|^ไม่มี$/i.test(x)) return null;   // "-" = ไม่ระบุ
   const iso = (y, m, d) => {
     if (y < 100) y += 2500;
     if (y > 2400) y -= 543;
@@ -106,6 +111,8 @@ export function readWorkbook(wb) {
       ws.getRow(r).eachCell((c, ci) => {
         const t = clean(c.value).replace(/\s*\(.*\)\s*$/, '');
         const h = HEADERS.find(([, re]) => re.test(t));
+        // บางไฟล์ใช้หัว "วันที่ติดตั้ง" ซ้ำสองคอลัมน์ คอลัมน์ที่สองคือวันที่สิ้นสุด
+        if (h && h[0] === 'installedOn' && map.installedOn && !map.expiresOn) { map.expiresOn = ci; return; }
         if (h && !(h[0] in map && h[0] !== 'password')) {
           if (h[0] === 'password') ignored.add(clean(c.value));
           else map[h[0]] = ci;
@@ -120,14 +127,14 @@ export function readWorkbook(wb) {
       const row = ws.getRow(r);
       const product = clean(get(row, 'product'));
       const vendor = clean(get(row, 'vendor'));
-      const sticker = clean(get(row, 'sticker')).replace(/\s+/g, '');
+      const sticker = clean(get(row, 'sticker')).replace(/\s+/g, '').replace(/^[-–—.]+$/, '');
       const account = clean(get(row, 'account'));
       if (!product && !vendor && !sticker && !account) continue;
       rows.push({
         sheet: ws.name, rowNo: r, product: PRODUCT_FIX.reduce((s, [re, to]) => s.replace(re, to), product), productRaw: product, vendor,
         sticker, account, assetTag: clean(get(row, 'assetTag')), area: clean(get(row, 'area')), siteCode: clean(get(row, 'siteCode')).toUpperCase(),
         province: clean(get(row, 'province')), org: clean(get(row, 'org')), address: clean(get(row, 'address')), category: clean(get(row, 'category')),
-        ip: clean(get(row, 'ip')), user: clean(get(row, 'user')), position: clean(get(row, 'position')), installedRaw: get(row, 'installedOn'),
+        ip: clean(get(row, 'ip')), user: clean(get(row, 'user')), position: clean(get(row, 'position')), installedRaw: get(row, 'installedOn'), expiresRaw: get(row, 'expiresOn'),
         phone: phoneText(get(row, 'phone')), status: clean(get(row, 'status')), note: clean(get(row, 'note')),
       });
     }
@@ -234,7 +241,7 @@ const toApi = (r, user) => {
     locationName: r.location_name ?? null, siteId: r.site_id, siteCode: r.site_code ?? null, siteName: r.site_name ?? null,
     provinceId: r.province_id, provinceName: r.province_name ?? null, orgUnitName: r.org_unit_name, ipAddress: hide(r.ip_address),
     userName: hide(r.user_name), userPosition: hide(r.user_position), phone: hide(r.phone),
-    installedOn: day(r.installed_on), status: r.status, matchNote: full ? r.match_note : r.match_note.replace(IP_RE, '•••'),
+    installedOn: day(r.installed_on), expiresOn: day(r.expires_on), status: r.status, matchNote: full ? r.match_note : r.match_note.replace(IP_RE, '•••'),
     note: r.note, updatedAt: r.updated_at, sensitiveVisible: full,
   };
 };
@@ -257,6 +264,8 @@ export function createSoftwareRouter(h) {
     if (s(qs.siteId)) { params.push(Number(qs.siteId)); where.push(`s.site_id=$${params.length}`); }
     if (s(qs.status)) { params.push(s(qs.status).toUpperCase()); where.push(`s.status=$${params.length}`); }
     if (qs.linked === 'true') where.push('s.equipment_id IS NOT NULL');
+    // expiring=<วัน>: หมดอายุแล้ว หรือจะหมดภายในกี่วัน
+    if (s(qs.expiring)) { params.push(Math.max(0, Math.min(3650, Number(qs.expiring) || 0))); where.push(`s.expires_on IS NOT NULL AND s.expires_on <= current_date + $${params.length}::int`); }
     if (qs.linked === 'false') where.push("s.equipment_id IS NULL AND s.sticker_no <> ''");
     if (s(qs.equipmentId)) { params.push(s(qs.equipmentId)); where.push(`s.equipment_id::text=$${params.length}`); }
     if (s(qs.product)) { params.push(s(qs.product)); where.push(`s.product_name=$${params.length}`); }
@@ -287,10 +296,12 @@ export function createSoftwareRouter(h) {
     const rows = (await q(`SELECT s.vendor, s.product_name, count(*)::int AS total,
         count(*) FILTER (WHERE s.status='INSTALLED')::int AS installed, count(*) FILTER (WHERE s.status='ALLOCATED')::int AS allocated,
         count(*) FILTER (WHERE s.equipment_id IS NOT NULL)::int AS linked,
-        count(*) FILTER (WHERE s.equipment_id IS NULL AND s.sticker_no <> '')::int AS unlinked
+        count(*) FILTER (WHERE s.equipment_id IS NULL AND s.sticker_no <> '')::int AS unlinked,
+        count(*) FILTER (WHERE s.expires_on < current_date)::int AS expired,
+        count(*) FILTER (WHERE s.expires_on >= current_date AND s.expires_on <= current_date + 60)::int AS expiring
       FROM software_licenses s LEFT JOIN equipment e ON e.equipment_id=s.equipment_id WHERE ${where} GROUP BY 1, 2 ORDER BY 3 DESC`, params)).rows;
     ok(req, res, rows.map((x) => ({ vendor: x.vendor, productName: x.product_name, total: x.total, installed: x.installed, allocated: x.allocated,
-      linked: x.linked, unlinked: x.unlinked })));
+      linked: x.linked, unlinked: x.unlinked, expired: x.expired, expiring: x.expiring })));
   });
 
   r.get('/export', read, async (req, res) => {
@@ -304,13 +315,13 @@ export function createSoftwareRouter(h) {
     const cols = [
       ['ลำดับ', 7], ['จังหวัด', 16], ['รหัสอาคาร', 10], ['หน่วยงาน', 34], ['ประเภทรายการ', 26], ['ยี่ห้อ', 10], ['รุ่น', 24], ['Sticker No.', 13],
       ['เลขครุภัณฑ์ในระบบ', 16], ['ประเภทเครื่อง', 10], ['IP Address', 15], ['E-Mail', 30], ['ผู้ใช้งาน', 24], ['ตำแหน่ง', 28], ['โทรศัพท์', 13],
-      ['วันที่ติดตั้ง', 12], ['สถานะ', 18], ['ผลการจับคู่', 40], ['หมายเหตุ', 30],
+      ['วันที่ติดตั้ง', 12], ['วันที่สิ้นสุด', 12], ['สถานะ', 18], ['ผลการจับคู่', 40], ['หมายเหตุ', 30],
     ];
     const keep = cols.map(([hd]) => full || !SENS.includes(hd));
     ws.columns = cols.filter((_, i) => keep[i]).map(([header, width]) => ({ header, width }));
     ws.getRow(1).font = { bold: true };
     rows.forEach((x, i) => ws.addRow([i + 1, x.provinceName || '', x.siteCode || '', x.orgUnitName, x.category, x.vendor, x.productName, x.stickerNo,
-      x.assetTag || '', x.typeCode || '', x.ipAddress, x.licenseAccount, x.userName, x.userPosition, x.phone, x.installedOn || '',
+      x.assetTag || '', x.typeCode || '', x.ipAddress, x.licenseAccount, x.userName, x.userPosition, x.phone, x.installedOn || '', x.expiresOn || '',
       SW_STATUS[x.status] || x.status, x.matchNote, x.note].filter((_, j) => keep[j])));
     ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: ws.columns.length } };
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -341,6 +352,8 @@ export function createSoftwareRouter(h) {
         if (!row.vendor && !row.product) { err('ไม่มียี่ห้อ/รุ่นซอฟต์แวร์'); continue; }
         const installedOn = parseThaiDate(row.installedRaw);
         if (installedOn === undefined) { err(`วันที่ติดตั้ง "${clean(row.installedRaw)}" อ่านไม่ได้`); continue; }
+        const expiresOn = parseThaiDate(row.expiresRaw);
+        if (expiresOn === undefined) { err(`วันที่สิ้นสุด "${clean(row.expiresRaw)}" อ่านไม่ได้`); continue; }
         const key = keyOf(row);
         if (seen.has(key)) { err(`ซ้ำกับแถวก่อนหน้า (บัญชี ${row.account || '–'} เครื่อง ${row.sticker || '–'})`); continue; }
         seen.add(key);
@@ -354,17 +367,47 @@ export function createSoftwareRouter(h) {
         sum[status === 'INSTALLED' ? 'installed' : 'allocated'] += status === 'REMOVED' ? 0 : 1;
         if (m.eq) sum.linked++;
         else if (row.sticker) { sum.unlinked++; if (sum.unmatched.length < 300) sum.unmatched.push({ row: where, stickerNo: row.sticker, orgUnitName: row.org, reason: m.note }); }
+        // บัญชีเดิมที่เคยนำเข้าโดยยังไม่มี Sticker (จัดสรรแล้ว รอติดตั้ง) หรือย้ายไปเครื่องใหม่ → ปรับรายการเดิม ไม่สร้างซ้ำ
+        if (row.account && !(await c.query('SELECT 1 FROM software_licenses WHERE uniq_key=$1', [key])).rowCount) {
+          const ex = (await c.query(`SELECT license_id, sticker_no FROM software_licenses WHERE lower(vendor)=lower($1) AND lower(product_name)=lower($2)
+            AND lower(license_account)=lower($3)`, [row.vendor, row.product, row.account])).rows;
+          if (ex.length === 1) {
+            if (ex[0].sticker_no && ex[0].sticker_no !== row.sticker) sum.moved = (sum.moved || 0) + 1;
+            if (!ex[0].sticker_no && row.sticker) sum.nowInstalled = (sum.nowInstalled || 0) + 1;
+            if (!dryRun) {
+              await c.query(`UPDATE software_licenses SET uniq_key=$2, sticker_no=$3::varchar,
+                equipment_id = CASE WHEN sticker_no = $3::varchar THEN equipment_id ELSE NULL END WHERE license_id=$1`, [ex[0].license_id, key, row.sticker.slice(0, 60)]);
+            }
+          }
+        }
         if (dryRun) continue;
         const vals = [key, row.vendor.slice(0, 100), row.product.slice(0, 200), row.category.slice(0, 200), row.account.slice(0, 255), row.sticker.slice(0, 60),
           m.eq?.equipment_id ?? null, place.siteId, place.provinceId, row.org.slice(0, 255), row.ip.slice(0, 64), row.user.slice(0, 200),
-          row.position.slice(0, 200), row.phone, installedOn, status, notes.filter(Boolean).join(' · '), row.note, req.user.id];
+          row.position.slice(0, 200), row.phone, installedOn, status, notes.filter(Boolean).join(' · '), row.note, req.user.id, expiresOn];
         const x = (await c.query(`INSERT INTO software_licenses (uniq_key, vendor, product_name, category, license_account, sticker_no, equipment_id, site_id,
-            province_id, org_unit_name, ip_address, user_name, user_position, phone, installed_on, status, match_note, note, created_by, updated_by)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$19)
-          ON CONFLICT (uniq_key) DO UPDATE SET category=EXCLUDED.category, equipment_id=EXCLUDED.equipment_id, site_id=EXCLUDED.site_id,
-            province_id=EXCLUDED.province_id, org_unit_name=EXCLUDED.org_unit_name, ip_address=EXCLUDED.ip_address, user_name=EXCLUDED.user_name,
-            user_position=EXCLUDED.user_position, phone=EXCLUDED.phone, installed_on=EXCLUDED.installed_on, status=EXCLUDED.status,
-            match_note=EXCLUDED.match_note, note=EXCLUDED.note, updated_by=EXCLUDED.updated_by, updated_at=now()
+            province_id, org_unit_name, ip_address, user_name, user_position, phone, installed_on, status, match_note, note, created_by, updated_by, expires_on)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$19,$20)
+          ON CONFLICT (uniq_key) DO UPDATE SET
+            -- ไม่พบเครื่องรอบนี้แต่เคยผูกไว้ (เช่น ผู้ดูแลผูกเอง) และ Sticker เดิม → คงการผูกเดิม
+            equipment_id = CASE WHEN EXCLUDED.equipment_id IS NOT NULL THEN EXCLUDED.equipment_id
+              WHEN software_licenses.sticker_no = EXCLUDED.sticker_no THEN software_licenses.equipment_id END,
+            site_id = CASE WHEN EXCLUDED.equipment_id IS NULL AND software_licenses.equipment_id IS NOT NULL AND software_licenses.sticker_no = EXCLUDED.sticker_no
+              THEN software_licenses.site_id ELSE coalesce(EXCLUDED.site_id, software_licenses.site_id) END,
+            province_id = CASE WHEN EXCLUDED.equipment_id IS NULL AND software_licenses.equipment_id IS NOT NULL AND software_licenses.sticker_no = EXCLUDED.sticker_no
+              THEN software_licenses.province_id ELSE coalesce(EXCLUDED.province_id, software_licenses.province_id) END,
+            match_note = CASE WHEN EXCLUDED.equipment_id IS NULL AND software_licenses.equipment_id IS NOT NULL AND software_licenses.sticker_no = EXCLUDED.sticker_no
+              THEN software_licenses.match_note ELSE EXCLUDED.match_note END,
+            -- ช่องที่ไฟล์ใหม่ไม่มี (ว่าง) ใช้ค่าเดิม
+            category = coalesce(nullif(EXCLUDED.category, ''), software_licenses.category),
+            org_unit_name = coalesce(nullif(EXCLUDED.org_unit_name, ''), software_licenses.org_unit_name),
+            ip_address = coalesce(nullif(EXCLUDED.ip_address, ''), software_licenses.ip_address),
+            user_name = coalesce(nullif(EXCLUDED.user_name, ''), software_licenses.user_name),
+            user_position = coalesce(nullif(EXCLUDED.user_position, ''), software_licenses.user_position),
+            phone = coalesce(nullif(EXCLUDED.phone, ''), software_licenses.phone),
+            note = coalesce(nullif(EXCLUDED.note, ''), software_licenses.note),
+            installed_on = coalesce(EXCLUDED.installed_on, software_licenses.installed_on),
+            expires_on = coalesce(EXCLUDED.expires_on, software_licenses.expires_on),
+            status = EXCLUDED.status, updated_by = EXCLUDED.updated_by, updated_at = now()
           RETURNING (xmax = 0) AS inserted`, vals)).rows[0];
         sum[x.inserted ? 'created' : 'updated']++;
       }
@@ -427,6 +470,11 @@ export function createSoftwareRouter(h) {
         const d = parseThaiDate(b.installedOn);
         if (d === undefined) throw bad('VALIDATION_ERROR', 'วันที่ติดตั้งไม่ถูกต้อง');
         set.installed_on = d;
+      }
+      if (b.expiresOn !== undefined) {
+        const d = parseThaiDate(b.expiresOn);
+        if (d === undefined) throw bad('VALIDATION_ERROR', 'วันที่สิ้นสุดไม่ถูกต้อง');
+        set.expires_on = d;
       }
       if (b.status !== undefined) {
         if (!SW_STATUS[s(b.status).toUpperCase()]) throw bad('VALIDATION_ERROR', `สถานะต้องเป็น ${Object.keys(SW_STATUS).join('/')}`);
