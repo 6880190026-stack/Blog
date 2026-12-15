@@ -1000,9 +1000,12 @@ function renderPointPanel(key) {
       const full = sw.some((x) => x.sensitiveVisible);
       const SWT = { INSTALLED: 'ติดตั้งแล้ว', ALLOCATED: 'รอติดตั้ง', REMOVED: 'ถอนการติดตั้ง' };
       return `<h3>ซอฟต์แวร์ / License ที่ติดตั้ง (${sw.length})</h3>
-      <table class="grid"><tr><th>เครื่อง</th><th>ซอฟต์แวร์</th><th>สถานะ</th><th>ติดตั้ง</th>${full ? '<th>ผู้ถือครอง</th><th>บัญชี License</th>' : ''}</tr>
+      <table class="grid"><tr><th>เครื่อง</th><th>ซอฟต์แวร์</th><th>สถานะ</th><th>ติดตั้ง</th><th>หมดอายุ</th>${full ? '<th>ผู้ถือครอง</th><th>บัญชี License</th>' : ''}</tr>
       ${sw.map((x) => `<tr><td class="mono">${esc(x.tag)}</td><td>${esc(x.vendor)} ${esc(x.productName)}</td><td>${esc(SWT[x.status] || x.status)}</td>
         <td>${x.installedOn ? esc(new Date(`${x.installedOn}T00:00:00`).toLocaleDateString('th-TH', { dateStyle: 'medium' })) : '–'}</td>
+        <td>${(() => { if (!x.expiresOn) return '–'; const dd = Math.round((new Date(`${x.expiresOn}T00:00:00`) - new Date(new Date().toDateString())) / 864e5);
+          const t = esc(new Date(`${x.expiresOn}T00:00:00`).toLocaleDateString('th-TH', { dateStyle: 'medium' }));
+          return dd < 0 ? `<span style="color:var(--off)">${t} · หมดอายุแล้ว</span>` : dd <= 60 ? `<span style="color:var(--warn)">${t} · อีก ${dd} วัน</span>` : t; })()}</td>
         ${full ? `<td>${esc(x.userName || '–')}<div class="note">${esc(x.userPosition || '')}</div></td><td class="mono">${esc(x.licenseAccount || '')}</td>` : ''}</tr>`).join('')}</table>
       <p class="note"><a href="#/software?q=${encodeURIComponent(p.items[0]?.assetTag || '')}">ดูในทะเบียนซอฟต์แวร์</a></p>`;
     })()}

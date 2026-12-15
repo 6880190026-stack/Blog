@@ -108,8 +108,8 @@ function parseHashQuery(h) {
 // ------------------------------------------------------------------ Dashboard (Screen 1)
 async function dashboard() {
   setNav('dash');
-  const [d, alerts, inv] = await Promise.all([api('/dashboard').then((r) => r.data), H.api('/alerts').catch(() => []),
-    api('/inventory/summary').then((r) => r.data).catch(() => null)]);
+  const [d, alerts, inv, swx] = await Promise.all([api('/dashboard').then((r) => r.data), H.api('/alerts').catch(() => []),
+    api('/inventory/summary').then((r) => r.data).catch(() => null), api('/software/expiry?limit=10').then((r) => r.data).catch(() => null)]);
   const k = d.kpi;
   const card = (label, v, href, cls = '') => `<a class="kpi ${cls}" href="${href}"><span class="k">${label}</span><span class="v">${v ?? '–'}</span></a>`;
   const bars = (obj, labels, order) => {
@@ -135,6 +135,21 @@ async function dashboard() {
       <a class="kpi ${inv.lowStock ? 'bad' : ''}" href="#/inventory?lowStock=true"><span class="k">อะไหล่ใกล้หมด</span><span class="v">${inv.lowStock}</span></a>
       <a class="kpi ${inv.overdue ? 'bad' : ''}" href="#/inventory/docs?overdue=true"><span class="k">ยืมเกินกำหนดคืน</span><span class="v">${inv.overdue}</span></a>` : ''}
     </div>
+    ${swx ? `<h2 class="sec">License ซอฟต์แวร์ใกล้หมดอายุ</h2>
+    <div class="kpis small">
+      ${card('หมดอายุแล้ว', swx.expired, '#/software?expiry=expired', swx.expired ? 'bad' : '')}
+      ${card('หมดใน 30 วัน', swx.d30, '#/software?expiry=30', swx.d30 ? 'bad' : '')}
+      ${card('หมดใน 31–60 วัน', swx.d60, '#/software?expiry=60', swx.d60 ? 'warn' : '')}
+      ${card('หมดใน 61–90 วัน', swx.d90, '#/software?expiry=90', swx.d90 ? 'warn' : '')}
+      ${card('ยังไม่ระบุวันหมดอายุ', swx.noDate, '#/software')}
+    </div>
+    ${swx.soonest.length ? `<section class="box alertbox"><h2>🔔 License ที่หมดอายุแล้วหรือจะหมดใน 90 วัน</h2>
+      <div class="tblwrap"><table class="grid"><tr><th>วันหมดอายุ</th><th>ซอฟต์แวร์</th><th>เครื่อง</th><th>หน่วยงาน</th><th>จังหวัด / อาคาร</th></tr>
+      ${swx.soonest.map((x) => `<tr><td>${swExpiry(x.expiresOn)}</td><td>${esc(x.vendor)} ${esc(x.productName)}</td>
+        <td>${x.equipmentId ? `<a href="#/equipment/${esc(x.equipmentId)}">${esc(x.assetTag)}</a>` : `<span class="mono">${esc(x.stickerNo || '–')}</span>`}</td>
+        <td>${esc(x.orgUnitName)}</td><td>${esc(x.provinceName || '–')}<div class="note">${esc(x.siteCode || '')}</div></td></tr>`).join('')}</table></div>
+      ${swx.expired + swx.d30 + swx.d60 + swx.d90 > swx.soonest.length ? `<p class="note"><a href="#/software?expiring=90">ดูทั้งหมด ${swx.expired + swx.d30 + swx.d60 + swx.d90} รายการ ›</a></p>` : ''}</section>`
+    : `<p class="note">ไม่มี License ที่หมดอายุหรือจะหมดใน 90 วัน${swx.nextExpiry ? ` · หมดอายุถัดไป ${fmtD(swx.nextExpiry)}` : ''}</p>`}` : ''}
     <div class="cols">
       <section class="box"><h2>ตาม Life cycle</h2>${bars(d.byLifecycle, LC_TH, st.meta.lifecycle)}</section>
       <section class="box"><h2>ตามกลุ่มอุปกรณ์</h2>${bars(d.byCategory, CAT_TH, st.meta.categories)}</section>
@@ -1170,7 +1185,7 @@ function renderNav() {
     ['dash', '#/', '▦', 'แดชบอร์ด'],
     ['eq', '#/equipment', '☰', 'ทะเบียนครุภัณฑ์'],
     ['loc', '#/locations', '⌂', 'สถานที่'],
-    ['sw', '#/software', '⧉', 'ซอฟต์แวร์ / License'],
+    ['sw', '#/software', '⧉', 'ซอฟต์แวร์ / License <span id="navSw" class="cnt" hidden title="License หมดอายุแล้วหรือจะหมดใน 30 วัน"></span>'],
     ['inv', '#/inventory', '▤', 'เบิก-ยืม-คืน'],
     ['chg', '#/changes', '⇄', 'คำขอเปลี่ยนแปลง <span id="navChg" class="cnt" hidden></span>'],
     ['ref', '#/reference', '⚑', 'ข้อมูลอ้างอิง'],
@@ -1181,6 +1196,7 @@ function renderNav() {
   $('sideNav').innerHTML = items.map(([k, href, ic, t]) => `<a data-nav="${k}" href="${href}"><span class="ic">${ic}</span>${t}</a>`).join('')
     + `<div class="soon">ระยะถัดไป<br>${later.map((x) => `<span>${x}</span>`).join('')}</div>`;
   api('/change-requests?status=PENDING&limit=1').then((r) => { const b = $('navChg'); if (b) { b.textContent = r.meta.pending; b.hidden = !r.meta.pending; } }).catch(() => {});
+  api('/software/expiry?limit=1').then((r) => { const b = $('navSw'), n = r.data.expired + r.data.d30; if (b) { b.textContent = n; b.hidden = !n; } }).catch(() => {});
 }
 
 // ------------------------------------------------------------------ คำขอเปลี่ยนแปลงจากหน้างาน (Central Admin อนุมัติ)
@@ -1290,9 +1306,9 @@ async function softwarePage(h) {
   setNav('sw');
   const qs = parseHashQuery(h);
   const params = new URLSearchParams();
-  for (const k of ['q', 'provinceId', 'status', 'linked', 'product', 'expiring']) if (qs.get(k)) params.set(k, qs.get(k));
+  for (const k of ['q', 'provinceId', 'status', 'linked', 'product', 'expiring', 'expiry', 'sort']) if (qs.get(k)) params.set(k, qs.get(k));
   params.set('limit', '2000');
-  const [list, sum] = await Promise.all([api(`/software?${params}`), api(`/software/summary?${new URLSearchParams([...params].filter(([k]) => k !== 'limit' && k !== 'status' && k !== 'linked' && k !== 'expiring'))}`)]);
+  const [list, sum] = await Promise.all([api(`/software?${params}`), api(`/software/summary?${new URLSearchParams([...params].filter(([k]) => !['limit', 'status', 'linked', 'expiring', 'expiry', 'sort'].includes(k)))}`)]);
   swRows = list.data;
   const provs = H.provinces().filter((p) => !H.me().province_ids || H.me().province_ids.includes(p.id));
   const tot = sum.data.reduce((a, x) => ({ total: a.total + x.total, installed: a.installed + x.installed, allocated: a.allocated + x.allocated,
@@ -1321,6 +1337,9 @@ async function softwarePage(h) {
       <select id="swLink"><option value="">ผูก/ไม่ผูกเครื่อง</option><option value="true" ${qs.get('linked') === 'true' ? 'selected' : ''}>ผูกกับเครื่องแล้ว</option>
         <option value="false" ${qs.get('linked') === 'false' ? 'selected' : ''}>มี Sticker แต่ไม่พบเครื่อง</option></select>
     </div>
+    <div class="chips"><span class="note">วันหมดอายุ:</span>${[['', 'ทั้งหมด'], ['expired', 'หมดอายุแล้ว'], ['30', 'ภายใน 30 วัน'], ['60', '31–60 วัน'], ['90', '61–90 วัน']]
+      .map(([k2, t]) => `<a class="chip ${(qs.get('expiry') || '') === k2 && !qs.get('expiring') ? 'on' : ''}" href="${link('expiry', k2).replace(/([?&])expiring=[^&]*&?/, '$1').replace(/[?&]$/, '')}">${t}</a>`).join('')}
+      <a class="chip ${qs.get('sort') === 'expires' ? 'on' : ''}" href="${link('sort', qs.get('sort') === 'expires' ? '' : 'expires')}">เรียงตามวันหมดอายุ</a></div>
     <p class="note">แสดง ${list.data.length.toLocaleString()} จาก ${list.meta.total.toLocaleString()} รายการ</p>
     ${list.data.length ? swTable(list.data) : '<p class="note">ไม่มีรายการ</p>'}`);
   const go = () => {

@@ -264,6 +264,10 @@ export function createSoftwareRouter(h) {
     if (s(qs.siteId)) { params.push(Number(qs.siteId)); where.push(`s.site_id=$${params.length}`); }
     if (s(qs.status)) { params.push(s(qs.status).toUpperCase()); where.push(`s.status=$${params.length}`); }
     if (qs.linked === 'true') where.push('s.equipment_id IS NOT NULL');
+    // expiry=expired|30|60|90: หมดอายุแล้ว / หมดใน 0–30 / 31–60 / 61–90 วัน
+    const EXPIRY = { expired: 's.expires_on < current_date', 30: 's.expires_on BETWEEN current_date AND current_date + 30',
+      60: 's.expires_on BETWEEN current_date + 31 AND current_date + 60', 90: 's.expires_on BETWEEN current_date + 61 AND current_date + 90' };
+    if (EXPIRY[s(qs.expiry)]) where.push(EXPIRY[s(qs.expiry)]);
     // expiring=<วัน>: หมดอายุแล้ว หรือจะหมดภายในกี่วัน
     if (s(qs.expiring)) { params.push(Math.max(0, Math.min(3650, Number(qs.expiring) || 0))); where.push(`s.expires_on IS NOT NULL AND s.expires_on <= current_date + $${params.length}::int`); }
     if (qs.linked === 'false') where.push("s.equipment_id IS NULL AND s.sticker_no <> ''");
@@ -286,8 +290,25 @@ export function createSoftwareRouter(h) {
     const where = filters(req, params);
     const limit = Math.min(Math.max(Number(req.query.limit) || 500, 1), 5000);
     const total = Number((await q(`SELECT count(*) FROM software_licenses s LEFT JOIN equipment e ON e.equipment_id=s.equipment_id WHERE ${where}`, params)).rows[0].count);
-    const rows = (await q(`${SELECT} WHERE ${where} ORDER BY p.name NULLS LAST, st.code NULLS LAST, s.org_unit_name, s.license_account LIMIT ${limit}`, params)).rows;
+    const order = req.query.sort === 'expires' || s(req.query.expiry) || s(req.query.expiring)
+      ? 's.expires_on NULLS LAST, p.name NULLS LAST, s.org_unit_name' : 'p.name NULLS LAST, st.code NULLS LAST, s.org_unit_name, s.license_account';
+    const rows = (await q(`${SELECT} WHERE ${where} ORDER BY ${order} LIMIT ${limit}`, params)).rows;
     ok(req, res, rows.map((x) => toApi(x, req.user)), 200, { total, limit });
+  });
+
+  // แจ้งเตือนวันหมดอายุ: จำนวนตามช่วง + รายการที่หมดแล้วหรือใกล้หมดที่สุด (ไม่นับที่ถอนการติดตั้ง)
+  r.get('/expiry', read, async (req, res) => {
+    const params = [];
+    const where = `${filters(req, params)} AND s.status <> 'REMOVED'`;
+    const c = (await q(`SELECT count(*) FILTER (WHERE s.expires_on < current_date)::int AS expired,
+        count(*) FILTER (WHERE s.expires_on BETWEEN current_date AND current_date + 30)::int AS d30,
+        count(*) FILTER (WHERE s.expires_on BETWEEN current_date + 31 AND current_date + 60)::int AS d60,
+        count(*) FILTER (WHERE s.expires_on BETWEEN current_date + 61 AND current_date + 90)::int AS d90,
+        count(*) FILTER (WHERE s.expires_on IS NULL)::int AS "noDate", min(s.expires_on) FILTER (WHERE s.expires_on >= current_date) AS "nextExpiry"
+      FROM software_licenses s LEFT JOIN equipment e ON e.equipment_id=s.equipment_id WHERE ${where}`, params)).rows[0];
+    const limit = Math.min(Math.max(Number(req.query.limit) || 15, 1), 100);
+    const rows = (await q(`${SELECT} WHERE ${where} AND s.expires_on <= current_date + 90 ORDER BY s.expires_on, p.name NULLS LAST, s.org_unit_name LIMIT ${limit}`, params)).rows;
+    ok(req, res, { ...c, nextExpiry: day(c.nextExpiry), soonest: rows.map((x) => toApi(x, req.user)) });
   });
 
   r.get('/summary', read, async (req, res) => {

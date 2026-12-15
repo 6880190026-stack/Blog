@@ -252,6 +252,27 @@ if (!process.env.TEST_DATABASE_URL) {
     const exp = (await admin.call('GET', `${V}/software?expiring=36500`)).body.meta.total;
     assert.equal(exp, 3);
   });
+
+  test('แจ้งเตือนวันหมดอายุ: นับตามช่วง รายการใกล้หมด กรองและเรียงตามวันหมดอายุ', async () => {
+    const all = (await admin.call('GET', `${V}/software?limit=100`)).body.data;
+    const ago = new Date(Date.now() - 5 * 864e5).toISOString().slice(0, 10);
+    const soon = new Date(Date.now() + 10 * 864e5).toISOString().slice(0, 10);
+    const later = new Date(Date.now() + 75 * 864e5).toISOString().slice(0, 10);
+    const pick = all.filter((x) => x.status !== 'REMOVED').slice(0, 3);
+    for (const [x, d] of [[pick[0], ago], [pick[1], soon], [pick[2], later]]) {
+      assert.equal((await admin.call('PATCH', `${V}/software/${x.licenseId}`, { expiresOn: d })).status, 200);
+    }
+    const e = (await admin.call('GET', `${V}/software/expiry`)).body.data;
+    assert.ok(e.expired >= 1 && e.d30 >= 1 && e.d90 >= 1, JSON.stringify(e));
+    assert.equal(e.soonest[0].expiresOn, ago, 'หมดอายุแล้วขึ้นก่อน');
+    assert.ok(e.soonest.every((x) => x.expiresOn <= later));
+    const ex = (await admin.call('GET', `${V}/software?expiry=expired`)).body.data;
+    assert.ok(ex.length >= 1 && ex.every((x) => x.expiresOn < new Date().toISOString().slice(0, 10)));
+    const d30 = (await admin.call('GET', `${V}/software?expiry=30`)).body.data;
+    assert.ok(d30.some((x) => x.licenseId === pick[1].licenseId));
+    const v = (await viewer.call('GET', `${V}/software/expiry`)).body.data;
+    assert.ok(v.soonest.every((x) => x.userName === null && x.licenseAccount === null), 'ผู้ดูไม่เห็นข้อมูลผู้ถือครองในการแจ้งเตือน');
+  });
 }
 
 // ประกาศท้ายไฟล์: ให้ import ของ software.js เกิดหลังตั้งค่า env ทั้งหมดแล้ว
