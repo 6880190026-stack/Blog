@@ -108,8 +108,9 @@ function parseHashQuery(h) {
 // ------------------------------------------------------------------ Dashboard (Screen 1)
 async function dashboard() {
   setNav('dash');
-  const [d, alerts, inv, swx] = await Promise.all([api('/dashboard').then((r) => r.data), H.api('/alerts').catch(() => []),
-    api('/inventory/summary').then((r) => r.data).catch(() => null), api('/software/expiry?limit=10').then((r) => r.data).catch(() => null)]);
+  const [d, alerts, inv, swx, hz] = await Promise.all([api('/dashboard').then((r) => r.data), H.api('/alerts').catch(() => []),
+    api('/inventory/summary').then((r) => r.data).catch(() => null), api('/software/expiry?limit=10').then((r) => r.data).catch(() => null),
+    isCentral() ? api('/health/summary').then((r) => r.data).catch(() => null) : null]);
   const k = d.kpi;
   const card = (label, v, href, cls = '') => `<a class="kpi ${cls}" href="${href}"><span class="k">${label}</span><span class="v">${v ?? '–'}</span></a>`;
   const bars = (obj, labels, order) => {
@@ -135,6 +136,9 @@ async function dashboard() {
       <a class="kpi ${inv.lowStock ? 'bad' : ''}" href="#/inventory?lowStock=true"><span class="k">อะไหล่ใกล้หมด</span><span class="v">${inv.lowStock}</span></a>
       <a class="kpi ${inv.overdue ? 'bad' : ''}" href="#/inventory/docs?overdue=true"><span class="k">ยืมเกินกำหนดคืน</span><span class="v">${inv.overdue}</span></a>` : ''}
     </div>
+    ${hz ? `<h2 class="sec">⚠ ตรวจปัญหาล่วงหน้า <a class="note" href="#/issues">ดูทั้งหมด ›</a></h2><div class="kpis small">
+      ${hz.checks.filter((c) => c.count && c.severity !== 'info').map((c) => card(esc(c.title), c.count, `#/issues#${c.code}`, c.severity === 'critical' ? 'bad' : 'warn')).join('')
+        || '<div class="kpi ok"><span class="k">ไม่พบปัญหาระดับวิกฤตหรือเตือน</span><span class="v">✓</span></div>'}</div>` : ''}
     ${swx ? `<h2 class="sec">License ซอฟต์แวร์ใกล้หมดอายุ</h2>
     <div class="kpis small">
       ${card('หมดอายุแล้ว', swx.expired, '#/software?expiry=expired', swx.expired ? 'bad' : '')}
@@ -442,8 +446,11 @@ async function equipmentDetail(id, h) {
     : '<div class="note">ยังไม่มีตัวระบุ</div>'}
       ${perm('equipment.write') && !disposed ? `<form id="idForm" class="inline"><select name="t">${opt(st.meta.identifierTypes, 'IP')}</select>
         <input name="v" placeholder="10.109.1.10 / AA:BB:CC:DD:EE:FF / hostname" required><label class="toggle"><input type="checkbox" name="p"> ค่าหลัก</label>
-        <button class="primary">เพิ่ม</button></form><div id="idErr"></div>` : ''}
+        <button class="primary">เพิ่ม</button></form><div id="idWarn"></div><div id="idErr"></div>` : ''}
       <p class="note">ไม่เก็บรหัสผ่านหรือ credential ของอุปกรณ์ในทะเบียน</p></section>`;
+    if ($('idForm') && isCentral()) {
+      $('idForm').v.addEventListener('input', () => ipCheck($('idForm').v.value, e.equipmentId, $('idWarn')));
+    }
     if ($('idForm')) {
       $('idForm').onsubmit = async (ev) => {
         ev.preventDefault();
@@ -1147,7 +1154,7 @@ async function reqDetail(id) {
 const UUID_RE = '[0-9a-fA-F-]{36}';
 /** คืน true ถ้าเป็นเส้นทางของโมดูลสินทรัพย์ */
 export function isAssetRoute(h) {
-  return h === '' || h === '#' || h === '#/' || /^#\/(equipment|locations|reference|audit|inventory|changes|software)(\/|\?|$)/.test(h);
+  return h === '' || h === '#' || h === '#/' || /^#\/(equipment|locations|reference|audit|inventory|changes|software|issues)(\/|\?|$)/.test(h);
 }
 export async function route(h, force = false) {
   void force;
@@ -1170,6 +1177,7 @@ export async function route(h, force = false) {
     else if (/^#\/reference/.test(h)) await referencePage(h);
     else if (/^#\/changes/.test(h)) await changesPage(h);
     else if (/^#\/software/.test(h)) await softwarePage(h);
+    else if (/^#\/issues/.test(h)) await issuesPage(h);
     else if (/^#\/audit/.test(h)) {
       if (!perm('audit.read') || H.me().province_ids) main('<div class="alert bad">Audit Log รวมดูได้เฉพาะ Central Admin และ Auditor ส่วนกลาง</div>');
       else await auditPage(h);
@@ -1188,6 +1196,7 @@ function renderNav() {
     ['sw', '#/software', '⧉', 'ซอฟต์แวร์ / License <span id="navSw" class="cnt" hidden title="License หมดอายุแล้วหรือจะหมดใน 30 วัน"></span>'],
     ['inv', '#/inventory', '▤', 'เบิก-ยืม-คืน'],
     ['chg', '#/changes', '⇄', 'คำขอเปลี่ยนแปลง <span id="navChg" class="cnt" hidden></span>'],
+    ...(isCentral() ? [['iss', '#/issues', '⚠', 'ตรวจปัญหาล่วงหน้า <span id="navIss" class="cnt" hidden title="ปัญหาระดับวิกฤต"></span>']] : []),
     ['ref', '#/reference', '⚑', 'ข้อมูลอ้างอิง'],
     ['cctv', '#/cctv', '◈', 'ผังอาคาร 3 มิติ'],
     ...(perm('audit.read') && !me.province_ids ? [['audit', '#/audit', '✎', 'Audit Log']] : []),
@@ -1196,6 +1205,7 @@ function renderNav() {
   $('sideNav').innerHTML = items.map(([k, href, ic, t]) => `<a data-nav="${k}" href="${href}"><span class="ic">${ic}</span>${t}</a>`).join('')
     + `<div class="soon">ระยะถัดไป<br>${later.map((x) => `<span>${x}</span>`).join('')}</div>`;
   api('/change-requests?status=PENDING&limit=1').then((r) => { const b = $('navChg'); if (b) { b.textContent = r.meta.pending; b.hidden = !r.meta.pending; } }).catch(() => {});
+  if (isCentral()) api('/health/summary').then((r) => { const b = $('navIss'); if (b) { b.textContent = r.data.critical; b.hidden = !r.data.critical; } }).catch(() => {});
   api('/software/expiry?limit=1').then((r) => { const b = $('navSw'), n = r.data.expired + r.data.d30; if (b) { b.textContent = n; b.hidden = !n; } }).catch(() => {});
 }
 
@@ -1385,6 +1395,56 @@ function swImport(out = '', dry = true) {
     swImport(html, d);
     if (!d && !html.includes('alert bad')) route(location.hash, true);
   });
+}
+
+// ------------------------------------------------------------------ ตรวจปัญหาล่วงหน้า (เฉพาะ Central Admin)
+const SEV = { critical: ['วิกฤต', 'bad'], warning: ['เตือน', 'warn'], info: ['ข้อมูลไม่ครบ', 'info'] };
+let ipTimer;
+/** ตรวจ IP ระหว่างพิมพ์: ใช้อยู่กับเครื่องอื่นหรือใน License ของเครื่องอื่นหรือไม่ */
+function ipCheck(v, equipmentId, box) {
+  clearTimeout(ipTimer);
+  ipTimer = setTimeout(async () => {
+    const ip = String(v || '').trim();
+    if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) { box.innerHTML = ''; return; }
+    try {
+      const r = (await api(`/health/ip-check?ip=${encodeURIComponent(ip)}&equipmentId=${encodeURIComponent(equipmentId || '')}`)).data;
+      const used = [...r.equipment.map((x) => `ครุภัณฑ์ <a href="#/equipment/${esc(x.equipmentId)}">${esc(x.assetTag)}</a> <span class="note">${esc(x.locationName || '')}</span>`),
+        ...r.software.map((x) => `License Sticker ${esc(x.stickerNo || '–')}${x.assetTag ? ` (${esc(x.assetTag)})` : ''} <span class="note">${esc(x.orgUnitName)}</span>`)];
+      box.innerHTML = !r.valid ? '<div class="alert warn">รูปแบบ IP ไม่ถูกต้อง</div>'
+        : used.length ? `<div class="alert bad">⚠ IP ${ipv(ip)} ถูกใช้อยู่แล้ว: ${used.join(' · ')}</div>` : `<div class="alert ok">IP ${ipv(ip)} ยังไม่มีเครื่องอื่นใช้</div>`;
+    } catch { box.innerHTML = ''; }
+  }, 400);
+}
+async function issuesPage(h) {
+  setNav('iss');
+  if (!isCentral()) { main('<div class="alert bad">การตรวจปัญหาล่วงหน้าใช้ได้เฉพาะ Central Admin</div>'); return; }
+  const qs = parseHashQuery(h.split('#').slice(0, 2).join('#'));
+  const provs = H.provinces();
+  const pid = qs.get('provinceId') || '';
+  main('<div class="note">กำลังตรวจข้อมูลทั้งระบบ…</div>');
+  const r = (await api(`/health/issues?${new URLSearchParams([...(pid ? [['provinceId', pid]] : []), ...(issuesPage.refresh ? [['refresh', '1']] : [])])}`)).data;
+  issuesPage.refresh = false;
+  const item = (x) => `<tr><td>${x.equipmentId ? `<a href="#/equipment/${esc(x.equipmentId)}">${esc(x.assetTag)}</a>` : x.siteId ? `<a href="#/site/${esc(x.siteId)}">${esc(x.assetTag || '')}</a>` : `<span class="mono">${esc(x.assetTag || '')}</span>`}</td>
+    <td>${esc(x.siteCode || '–')}</td><td class="mono">${x.ip ? ipv(x.ip) : '–'}</td>
+    <td>${esc(x.detail || '')}${x.since ? `<div class="note">ตั้งแต่ ${fmtDT(x.since)}</div>` : ''}${x.date ? `<div class="note">${fmtD(x.date)}</div>` : ''}</td></tr>`;
+  main(`<div class="page-h"><h1>ตรวจปัญหาล่วงหน้า</h1><div class="actions"><button id="issRe">ตรวจอีกครั้ง</button></div></div>
+    <p class="note">ตรวจเมื่อ ${fmtDT(r.generatedAt)} · ระบบสแกนทะเบียนครุภัณฑ์ ทะเบียนซอฟต์แวร์ และประวัติอุปกรณ์ดับ ทุกจังหวัด · เห็นเฉพาะ Central Admin</p>
+    <div class="kpis">
+      <div class="kpi ${r.critical ? 'bad' : 'ok'}"><span class="k">วิกฤต</span><span class="v">${r.critical}</span></div>
+      <div class="kpi ${r.warning ? 'warn' : 'ok'}"><span class="k">เตือน</span><span class="v">${r.warning}</span></div>
+      <div class="kpi info"><span class="k">ข้อมูลไม่ครบ</span><span class="v">${r.info}</span></div>
+    </div>
+    <div class="filters"><select id="issProv"><option value="">ทุกจังหวัด</option>${provs.map((p) => `<option value="${p.id}" ${String(p.id) === pid ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></div>
+    ${r.checks.map((c) => `<details class="box issue" id="${esc(c.code)}" ${c.count && c.severity !== 'info' ? 'open' : ''}>
+      <summary><span class="badge ${c.count ? `sev-${c.severity}` : ''}">${SEV[c.severity][0]}</span> <b>${esc(c.title)}</b> <span class="cnt">${c.count}</span></summary>
+      <p class="note">${esc(c.hint)}</p>
+      ${c.count ? `<div class="tablewrap"><table class="grid"><tr><th>เครื่อง / รหัส</th><th>อาคาร</th><th>IP</th><th>รายละเอียด</th></tr>${c.items.map(item).join('')}</table></div>
+        ${c.count > c.items.length ? `<p class="note">แสดง ${c.items.length} จาก ${c.count} รายการ</p>` : ''}` : '<p class="note">ไม่พบปัญหา ✓</p>'}
+    </details>`).join('')}`);
+  $('issProv').onchange = (e) => { location.hash = `#/issues${e.target.value ? `?provinceId=${e.target.value}` : ''}`; };
+  $('issRe').onclick = () => { issuesPage.refresh = true; issuesPage(location.hash); };
+  const anchor = h.split('#')[2];
+  if (anchor && $(anchor)) { $(anchor).open = true; $(anchor).scrollIntoView(); }
 }
 
 export function mountAssets(helpers) { H = helpers; }

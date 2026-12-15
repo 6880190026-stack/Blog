@@ -570,3 +570,8 @@ tr.lt-BUILDING td:first-child { font-weight: 600; }
 .swbadge { display: inline-block; font-size: 11px; padding: 0 5px; border-radius: 8px; background: color-mix(in srgb, var(--accent, #3b82f6) 18%, transparent); color: inherit; margin-left: 4px; }
 h2.sec { font-size: 15px; margin: 18px 0 6px; }
 table.sw td:nth-last-child(3), table.sw td:nth-last-child(2) { white-space: nowrap; } .badge { white-space: nowrap; }
+details.issue > summary { cursor: pointer; display: flex; gap: 8px; align-items: center; font-size: 15px; }
+details.issue > summary .cnt { margin-left: auto; font-weight: 600; }
+.badge.sev-critical { background: color-mix(in srgb, var(--off, #dc2626) 15%, transparent); color: var(--off, #dc2626); border-color: currentColor; }
+.badge.sev-warning { background: color-mix(in srgb, var(--warn, #b45309) 15%, transparent); color: var(--warn, #b45309); border-color: currentColor; }
+.badge.sev-info { color: var(--unk, #64748b); border-color: currentColor; }
