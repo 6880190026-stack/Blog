@@ -1,6 +1,7 @@
 // พิมพ์ผัง 2D ฉบับปรับปรุง: ภาพผังที่อัปโหลด + ตำแหน่งอุปกรณ์ตามทะเบียนปัจจุบัน (หลังอนุมัติคำขอเปลี่ยนแปลง)
 // เปิดจากปุ่ม "พิมพ์ผัง" ในหน้าผัง 3 มิติ: print.html?site=<id>
-import { typeColorCss, TYPE_LABEL } from './type-colors.js';
+import { TYPE_LABEL } from './type-colors.js';
+import { iconAt, iconSvg } from './type-icons.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -75,12 +76,12 @@ function planSvg(f, pts, cams, racks, changes, pending) {
   for (const p of pts) {
     const n = p.items.length;
     const cols = Math.ceil(Math.sqrt(n));
-    const gap = r * 2.3;
+    const size = r * 2.8, gap = r * 3.1;   // ไอคอนลายเส้นตามประเภท (แบบผัง PDF ต้นฉบับ)
     p.items.forEach((it, k) => {
       const cx = p.x + ((k % cols) - (cols - 1) / 2) * gap;
       const cy = p.y + (Math.floor(k / cols) - (Math.ceil(n / cols) - 1) / 2) * gap;
       const down = it.operational === 'OFFLINE' || it.operational === 'ERROR' || it.downSince;
-      parts.push(`<circle cx="${cx}" cy="${cy}" r="${r}" fill="${typeColorCss(it.typeCode)}" stroke="${down ? '#dc2626' : '#111'}" stroke-width="${down ? r / 2.5 : r / 6}"/>`);
+      parts.push(iconAt(it.typeCode, cx, cy, size, { ring: !!down }));
     });
     if (p.pointCode) {
       const top = p.y - (Math.ceil(n / cols) / 2) * gap - r * 0.6;
@@ -124,17 +125,17 @@ function floorPages(f, opts) {
       ${plan ? `<img src="api/sites/${siteId}/plans/${f.floor}?v=${plan.id}" alt="ผังชั้น ${f.floor}">` : '<div class="noplan">ยังไม่ได้อัปโหลดผังชั้นนี้</div>'}
       ${planSvg(f, pts, cams, racks, changes, pending)}
     </div>
-    <div class="legend">${Object.entries(types).sort((a, b) => b[1] - a[1]).map(([t, n]) => `<span><i style="background:${typeColorCss(t)}"></i>${esc(TYPE_LABEL[t] || t)} ${n}</span>`).join('')}
+    <div class="legend">${Object.entries(types).sort((a, b) => b[1] - a[1]).map(([t, n]) => `<span>${iconSvg(t, 18)}${esc(TYPE_LABEL[t] || t)} ${n}</span>`).join('')}
       ${cams.length ? `<span><i class="tri" style="background:#dc2626"></i>กล้อง CCTV ${cams.length}</span>` : ''}
       ${racks.length ? `<span><i class="sq" style="background:#374151"></i>ตู้ Rack ${racks.length}</span>` : ''}
-      <span><i style="background:#fff;border:2px solid #dc2626"></i>ออฟไลน์</span>
+      <span><i style="background:#fff;border:2px solid #dc2626;border-radius:3px"></i>กรอบแดง = ออฟไลน์</span>
       ${changes.length ? `<span><i style="background:#16a34a"></i>ปรับปรุงภายใน ${RECENT_DAYS} วัน (เลขอ้างอิงบันทึกการเปลี่ยนแปลง)</span>` : ''}
       ${pending.length ? `<span><i style="background:#fff;border:2px dashed #f59e0b"></i>รออนุมัติ ${pending.length} (ยังไม่ปรับในผัง)</span>` : ''}
       <span>· ครุภัณฑ์ ${nItems} รายการ ${pts.length} จุด · ขนาดผัง ${f.width_m}×${f.depth_m} ม.</span></div>
     <div class="foot"><span>ตำแหน่งอ้างอิงทะเบียนครุภัณฑ์ (ระบบทะเบียนครุภัณฑ์ กรมธนารักษ์)</span><span>ชั้น ${f.floor}</span></div></section>`];
   if (opts.table && pts.length) {
     const rows = pts.flatMap((p) => p.items.map((i, k) => `<tr>${k === 0 ? `<td rowspan="${p.items.length}">${esc(p.pointCode || '–')}<div>(${p.x}, ${p.y})</div></td>` : ''}
-      <td>${esc(i.assetTag)}</td><td><span class="sw" style="background:${typeColorCss(i.typeCode)}"></span>${esc(i.typeName)}</td><td>${esc(i.name)}</td>${opts.ip ? `<td>${esc(i.ip || '–')}</td>` : ''}
+      <td>${esc(i.assetTag)}</td><td>${iconSvg(i.typeCode, 14)} ${esc(i.typeName)}</td><td>${esc(i.name)}</td>${opts.ip ? `<td>${esc(i.ip || '–')}</td>` : ''}
       <td class="${i.operational === 'OFFLINE' || i.operational === 'ERROR' ? 'off' : ''}">${esc(OP_TH[i.operational] || i.operational)}</td></tr>`));
     const per = 34;
     for (let i = 0; i < rows.length; i += per) {
