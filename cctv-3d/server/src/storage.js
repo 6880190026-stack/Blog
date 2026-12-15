@@ -107,6 +107,8 @@ const DRIVERS = { fs: FsStore, s3: S3Store, gcs: GcsStore };
 const Driver = DRIVERS[config.storage.driver];
 if (!Driver) throw new Error(`STORAGE_DRIVER ต้องเป็น ${Object.keys(DRIVERS).join(', ')}`);
 export const store = new Driver(config.storage);
+/** ถังอื่นที่ใช้ driver เดียวกัน (เช่น ถังสำเนา Audit Log) */
+export const makeStore = (opts) => new Driver(opts);
 
 export function toNodeStream(body) {
   if (body instanceof Readable) return body;

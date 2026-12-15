@@ -346,6 +346,8 @@ export function createSoftwareRouter(h) {
       SW_STATUS[x.status] || x.status, x.matchNote, x.note].filter((_, j) => keep[j])));
     ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: ws.columns.length } };
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    await audit({ query: q }, req, { action: 'EXPORT', entity: 'SoftwareLicense', target: `${rows.length} รายการ`,
+      detail: { query: req.query, sensitiveColumns: full } });
     res.setHeader('Content-Disposition', `attachment; filename="software-${new Date().toISOString().slice(0, 10)}.xlsx"`);
     await wb.xlsx.write(res);
     res.end();

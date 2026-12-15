@@ -5,6 +5,8 @@ import pg from 'pg';
 import { config } from './config.js';
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 10 });
+// การเชื่อมต่อที่ว่างอยู่หลุด (ฐานข้อมูลรีสตาร์ต/บำรุงรักษา): ทิ้งการเชื่อมต่อนั้น ไม่ให้ทั้งโปรเซสล้ม
+pool.on('error', (e) => console.error('db idle client error:', e.message));
 
 export const q = (text, params) => pool.query(text, params);
 

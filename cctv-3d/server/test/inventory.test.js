@@ -15,6 +15,7 @@ if (!process.env.TEST_DATABASE_URL) {
   process.env.ADMIN_USERNAME = 'admin';
   process.env.ADMIN_PASSWORD = 'Admin-12345!';
   process.env.COOKIE_SECURE = 'false';
+  process.env.MFA_REQUIRED_ROLES ??= '';
 
   const { pool, migrate } = await import('../src/db.js');
   const { store } = await import('../src/storage.js');

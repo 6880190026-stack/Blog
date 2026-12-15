@@ -36,6 +36,18 @@ fi
 gc storage buckets update "gs://$BUCKET" --versioning >/dev/null
 gc storage buckets add-iam-policy-binding "gs://$BUCKET" --member="serviceAccount:$SA" --role=roles/storage.objectUser >/dev/null
 
+# สำเนา Audit Log: ถังแยก ตั้ง Retention 365 วัน (ไฟล์ลบหรือเขียนทับไม่ได้จนครบกำหนด)
+# แอปได้สิทธิ์ objectCreator อย่างเดียว: เขียนไฟล์ใหม่ได้ อ่าน/ลบ/แก้ไม่ได้
+# ยังไม่ได้ "ล็อก" นโยบาย (ล็อกแล้วย้อนกลับไม่ได้) ล็อกเองเมื่อพร้อม: gcloud storage buckets update gs://<ถัง> --lock-retention-period
+AUDIT_BUCKET="${AUDIT_BUCKET:-${BUCKET}-audit}"
+step "ถังสำเนา Audit Log (gs://$AUDIT_BUCKET) Retention 365 วัน"
+if ! gc storage buckets describe "gs://$AUDIT_BUCKET" >/dev/null 2>&1; then
+  gc storage buckets create "gs://$AUDIT_BUCKET" --location="$REGION" --uniform-bucket-level-access --public-access-prevention --retention-period=365d
+fi
+gc storage buckets describe "gs://$AUDIT_BUCKET" --format='value(retention_policy.isLocked)' | grep -qi true ||
+  gc storage buckets update "gs://$AUDIT_BUCKET" --retention-period=365d >/dev/null
+gc storage buckets add-iam-policy-binding "gs://$AUDIT_BUCKET" --member="serviceAccount:$SA" --role=roles/storage.objectCreator >/dev/null
+
 step "Cloud SQL PostgreSQL 16 ($DB_INSTANCE) — ครั้งแรกใช้เวลาประมาณ 10 นาที"
 if ! gc sql instances describe "$DB_INSTANCE" >/dev/null 2>&1; then
   gc sql instances create "$DB_INSTANCE" --database-version=POSTGRES_16 --edition=ENTERPRISE --tier="$DB_TIER" \
@@ -85,6 +97,9 @@ gc builds submit ../../server --region="$REGION" --tag "${REPO}/app:${TAG}" \
   --service-account="projects/${PROJECT_ID}/serviceAccounts/${BUILD_SA}" \
   --gcs-source-staging-dir="${BUILD_BUCKET}/source" --gcs-log-dir="${BUILD_BUCKET}/logs"
 
+# ตามรอยเวอร์ชัน: commit ของซอร์สที่ deploy ติดไว้ที่ label ของ revision และบันทึกใน Audit Log ตอนระบบเริ่ม (system_started)
+COMMIT="$(git -C ../.. rev-parse --short=10 HEAD 2>/dev/null || echo unknown)"
+[ -z "$(git -C ../.. status --porcelain -- server 2>/dev/null)" ] || COMMIT="${COMMIT}-dirty"
 step "Deploy Cloud Run ($SERVICE)"
 ENV_FILE="$(mktemp)"
 trap 'rm -f "$ENV_FILE"' EXIT
@@ -96,6 +111,10 @@ COOKIE_SECURE: "true"
 TRUST_PROXY: "1"
 ADMIN_USERNAME: "${ADMIN_USERNAME}"
 STREAM_ORIGINS: "${STREAM_ORIGINS:-}"
+AUDIT_ARCHIVE_BUCKET: "${AUDIT_BUCKET}"
+APP_COMMIT: "${COMMIT}"
+MFA_REQUIRED_ROLES: "${MFA_REQUIRED_ROLES:-admin}"
+MFA_ISSUER: "${MFA_ISSUER:-CCTV3D}"
 YAML
 NET_ARGS=()
 if [ -n "${VPC_NETWORK:-}" ]; then
@@ -106,6 +125,7 @@ gc run deploy "$SERVICE" --region="$REGION" --image="${REPO}/app:${TAG}" \
   --env-vars-file="$ENV_FILE" \
   --set-secrets="DATABASE_URL=${SERVICE}-database-url:latest,ADMIN_PASSWORD=${SERVICE}-admin-password:latest" \
   --cpu=1 --memory=1Gi --min-instances=0 --max-instances=4 --concurrency=80 --timeout=300 \
+  --update-labels="commit=${COMMIT}" \
   --allow-unauthenticated "${NET_ARGS[@]}"
 
 URL="$(gc run services describe "$SERVICE" --region="$REGION" --format='value(status.url)')"

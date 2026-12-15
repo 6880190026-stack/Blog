@@ -6,6 +6,8 @@ import express from 'express';
 import ExcelJS from 'exceljs';
 import { q } from './db.js';
 import { isCentralAdmin } from './changes.js';
+import { verifyChain, archiveStatus } from './audit-archive.js';
+import { accessList, LOG_REVIEW_DAYS, ACCESS_REVIEW_DAYS } from './compliance.js';
 
 const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 const MAX_ITEMS = 200;
@@ -117,9 +119,73 @@ export async function runChecks({ provinceId = null, itemsLimit = MAX_ITEMS } = 
   add('no_position', 'ครุภัณฑ์ที่ยังไม่มีตำแหน่งบนผัง', 'info', 'วางตำแหน่งด้วยคำขอย้ายตำแหน่งจากผัง 3 มิติ',
     nopos, (r) => ({ equipmentId: r.equipment_id, assetTag: r.asset_tag, siteCode: r.site_code, detail: r.type_code }));
 
+  // 10) ความปลอดภัยและการควบคุม Audit Log (ภาพรวมทั้งระบบ ไม่แยกจังหวัด)
+  if (!provinceId) await securityChecks(add);
+
   await addNames(checks);
   const sum = (sev) => checks.filter((c) => c.severity === sev).reduce((a, c) => a + c.count, 0);
   return { generatedAt: new Date().toISOString(), critical: sum('critical'), warning: sum('warning'), info: sum('info'), checks };
+}
+
+const OFF_HOURS = `(extract(hour FROM a.at AT TIME ZONE 'Asia/Bangkok') NOT BETWEEN 6 AND 21 OR extract(isodow FROM a.at AT TIME ZONE 'Asia/Bangkok') >= 6)`;
+async function securityChecks(add) {
+  const chain = await verifyChain({ limit: 20 });
+  add('sec_chain', 'Audit Log ถูกแก้ไขหรือลบ (hash chain ไม่ต่อเนื่อง)', 'critical',
+    'มีการแก้ข้อมูล log ที่ระดับฐานข้อมูล ตรวจสอบผู้มีสิทธิ์เข้าฐานข้อมูล เทียบกับสำเนาในถังเก็บ และบันทึกเป็นเหตุการณ์ความปลอดภัย',
+    chain.broken, (x) => ({ assetTag: `ลำดับ ${x.seq}`, detail: x.reason }));
+
+  const fails = (await q(`SELECT a.username, count(*)::int AS n, count(*) FILTER (WHERE a.action = 'login_locked')::int AS locked,
+      count(DISTINCT a.ip)::int AS ips, max(a.ip) AS ip, max(a.at) AS last
+    FROM audit_log a WHERE a.action IN ('login_failed', 'mfa_failed', 'login_locked') AND a.at > now() - interval '24 hours'
+    GROUP BY a.username HAVING count(*) FILTER (WHERE a.action <> 'login_locked') >= 5 OR count(*) FILTER (WHERE a.action = 'login_locked') > 0
+    ORDER BY 2 DESC`)).rows;
+  add('sec_login_fail', 'ล็อกอินผิดซ้ำ / บัญชีถูกล็อก (24 ชั่วโมง)', 'warning',
+    'อาจมีผู้พยายามเดารหัสผ่าน ติดต่อเจ้าของบัญชีว่าเป็นตัวเขาเองหรือไม่ ถ้าไม่ใช่ให้เปลี่ยนรหัสผ่านและตรวจ IP ต้นทาง',
+    fails, (r) => ({ assetTag: r.username || '(ไม่ระบุชื่อ)', ip: r.ips === 1 ? r.ip : undefined,
+      detail: `ผิด ${r.n - r.locked} ครั้ง${r.locked ? ` · ถูกล็อก ${r.locked} ครั้ง` : ''}${r.ips > 1 ? ` · จาก ${r.ips} IP` : ''}`, since: r.last }));
+
+  const priv = (await q(`SELECT a.at, a.username, a.action, a.target, a.detail FROM audit_log a
+    WHERE a.at > now() - interval '7 days' AND (a.action IN ('user_created', 'user_disabled', 'mfa_recovery_used')
+      OR (a.action = 'user_updated' AND (a.detail ? 'role' OR a.detail ? 'province_ids' OR a.detail ? 'disabled' OR a.detail ? 'mfa_reset')))
+    ORDER BY a.at DESC`)).rows;
+  const what = (r) => {
+    if (r.action === 'user_created') return `สร้างบัญชี สิทธิ์ ${r.detail?.role || ''}`;
+    if (r.action === 'user_disabled') return 'ปิดบัญชี';
+    if (r.action === 'mfa_recovery_used') return 'ใช้รหัสสำรอง MFA เข้าระบบ';
+    const d = r.detail || {};
+    return [d.role && `เปลี่ยนสิทธิ์เป็น ${d.role}`, d.province_ids !== undefined && 'เปลี่ยนจังหวัดที่ดูแล', d.disabled !== undefined && (d.disabled ? 'ปิดบัญชี' : 'เปิดบัญชี'),
+      d.mfa_reset && 'รีเซ็ต MFA'].filter(Boolean).join(' · ');
+  };
+  add('sec_priv_change', 'เปลี่ยนแปลงสิทธิ์ผู้ใช้ (7 วัน)', 'info', 'ตรวจว่าการเปลี่ยนแปลงมีคำขอและผู้อนุมัติถูกต้อง',
+    priv, (r) => ({ assetTag: r.target || r.username, detail: `${what(r)} โดย ${r.username}`, since: r.at }));
+
+  const off = (await q(`SELECT a.username, count(*)::int AS n, max(a.at) AS last FROM audit_log a
+    WHERE a.action = 'login' AND a.at > now() - interval '7 days' AND ${OFF_HOURS} GROUP BY a.username ORDER BY 2 DESC`)).rows;
+  add('sec_off_hours', 'เข้าระบบนอกเวลาทำการ (22:00–06:00 หรือวันหยุด, 7 วัน)', 'info', 'ตรวจว่าเป็นการทำงานที่ได้รับมอบหมาย',
+    off, (r) => ({ assetTag: r.username, detail: `${r.n} ครั้ง`, since: r.last }));
+
+  const rv = (await q(`SELECT kind, max(reviewed_at) AS at FROM reviews GROUP BY kind`)).rows;
+  const lastOf = (k) => rv.find((x) => x.kind === k)?.at || null;
+  const overdue = [];
+  const lr = lastOf('log'), ar = lastOf('access');
+  if (!lr || Date.now() - lr > LOG_REVIEW_DAYS * 86400000) overdue.push({ assetTag: 'ทบทวน Log', detail: lr ? `ครั้งล่าสุดเกิน ${LOG_REVIEW_DAYS} วัน` : 'ยังไม่เคยบันทึก', since: lr });
+  if (!ar || Date.now() - ar > ACCESS_REVIEW_DAYS * 86400000) overdue.push({ assetTag: 'ทบทวนสิทธิ์ผู้ใช้', detail: ar ? `ครั้งล่าสุดเกิน ${ACCESS_REVIEW_DAYS} วัน` : 'ยังไม่เคยบันทึก', since: ar });
+  const arch = await archiveStatus();
+  if (arch.oldestPending && Date.now() - new Date(arch.oldestPending) > 2 * 86400000) {
+    overdue.push({ assetTag: 'สำเนา Audit Log', detail: `ค้างส่ง ${arch.pending.toLocaleString('th-TH')} แถว`, since: arch.oldestPending });
+  }
+  add('sec_review_due', 'ถึงกำหนดทบทวน / สำเนา Log ค้าง', 'warning', 'ไปที่เมนู ควบคุมและตรวจสอบ เพื่อทบทวนและกดยืนยัน',
+    overdue, (x) => x);
+
+  const list = await accessList();
+  const stale = list.filter((u) => !u.disabled && (u.inactive || (u.mfaRequired && !u.mfa)));
+  add('sec_access', 'บัญชีที่ควรทบทวน (ไม่ใช้งานเกิน 90 วัน / ยังไม่ตั้ง MFA)', 'info', 'ปิดบัญชีที่ไม่ใช้แล้ว ผู้ดูแลที่ยังไม่ตั้ง MFA จะต้องตั้งตอนล็อกอินครั้งถัดไป',
+    stale, (u) => ({ assetTag: u.username, detail: [u.roleName, u.inactive && 'ไม่ใช้งานเกิน 90 วัน', u.mfaRequired && !u.mfa && 'ยังไม่ตั้ง MFA'].filter(Boolean).join(' · '),
+      since: u.lastLoginAt || undefined }));
+
+  const acts = (await q(`SELECT code, finding, owner_role, due_date FROM audit_actions WHERE status NOT IN ('CLOSED', 'DEFERRED') AND due_date < current_date ORDER BY due_date`)).rows;
+  add('sec_actions_overdue', 'Finding ที่เลยกำหนดแก้ไข', 'warning', 'อัปเดตสถานะหรือเลื่อนกำหนดพร้อมเหตุผลในหน้า ควบคุมและตรวจสอบ › ติดตาม Finding',
+    acts, (r) => ({ assetTag: r.code, detail: `${r.finding} · ${r.owner_role}`, date: r.due_date.toISOString().slice(0, 10) }));
 }
 
 /** เติมชื่อภาษาไทย: จังหวัด อาคาร และสถานที่ของเครื่อง ให้ทุกรายการ */
@@ -173,14 +239,17 @@ async function writeIssuesXlsx(res, data) {
   res.end();
 }
 
-export function createHealthRouter({ ok, ApiError }) {
+/** ล้างผลตรวจที่จำไว้ (หลังบันทึกผลทบทวน / แก้ Finding ป้ายแจ้งเตือนจะอัปเดตทันที) */
+const cache = new Map();
+export const clearHealthCache = () => cache.clear();
+
+export function createHealthRouter({ ok, ApiError, audit }) {
   const r = express.Router();
   // เฉพาะ Central Admin (ข้อมูลทุกจังหวัด รวม IP และความเชื่อมโยงของ License)
   r.use((req, _res, next) => next(isCentralAdmin(req.user) ? undefined : new ApiError(403, 'FORBIDDEN', 'การตรวจปัญหาล่วงหน้าใช้ได้เฉพาะ Central Admin')));
   const prov = (req) => (Number.isInteger(Number(req.query.provinceId)) && req.query.provinceId ? Number(req.query.provinceId) : null);
 
   // ผลตรวจเก็บไว้ 5 นาที (ป้ายแจ้งเตือนที่เมนูเรียกทุกหน้า) ปุ่ม "ตรวจอีกครั้ง" ส่ง refresh=1
-  const cache = new Map();
   const cached = async (req) => {
     const key = String(prov(req) ?? 'all');
     const hit = cache.get(key);
@@ -190,7 +259,11 @@ export function createHealthRouter({ ok, ApiError }) {
     return data;
   };
   r.get('/issues', async (req, res) => ok(req, res, await cached(req)));
-  r.get('/export', async (req, res) => writeIssuesXlsx(res, await runChecks({ provinceId: prov(req), itemsLimit: Infinity })));
+  r.get('/export', async (req, res) => {
+    const data = await runChecks({ provinceId: prov(req), itemsLimit: Infinity });
+    await audit({ query: q }, req, { action: 'EXPORT', entity: 'HealthIssues', target: `${data.critical + data.warning + data.info} รายการ`, detail: { provinceId: prov(req) } });
+    await writeIssuesXlsx(res, data);
+  });
   r.get('/summary', async (req, res) => {
     const x = await cached(req);
     ok(req, res, { critical: x.critical, warning: x.warning, info: x.info,

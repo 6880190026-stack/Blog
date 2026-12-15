@@ -79,10 +79,33 @@
     </div>
     <form id="loginForm" class="login-card">
       <div class="brand"><img src="img/treasury-logo.png" alt="" class="logo-img" width="44" height="44"><div><div class="title">เข้าสู่ระบบ</div><div class="subtitle">ระบบทะเบียนครุภัณฑ์คอมพิวเตอร์และผังอาคาร 3 มิติ</div></div></div>
-      <label>ชื่อผู้ใช้ <input id="loginUser" autocomplete="username" required></label>
-      <label>รหัสผ่าน <input id="loginPass" type="password" autocomplete="current-password" required></label>
+      <div id="loginCreds">
+        <label>ชื่อผู้ใช้ <input id="loginUser" autocomplete="username" required></label>
+        <label>รหัสผ่าน <input id="loginPass" type="password" autocomplete="current-password" required></label>
+      </div>
+      <div id="mfaStep" class="mfa" hidden>
+        <div class="mfa-h">🔐 ยืนยันตัวตนขั้นที่ 2 (MFA)</div>
+        <div id="mfaEnroll" hidden>
+          <ol class="mfa-steps">
+            <li>ติดตั้งแอป <b>Google Authenticator</b> หรือ <b>Microsoft Authenticator</b> ในโทรศัพท์</li>
+            <li>ในแอปกด <b>+</b> แล้วสแกน QR นี้</li>
+            <li>ใส่รหัส 6 หลักที่แอปแสดง</li>
+          </ol>
+          <img id="mfaQr" class="mfa-qr" alt="QR สำหรับตั้ง MFA" width="176" height="176">
+          <div class="note">สแกนไม่ได้: เลือก "ใส่คีย์การตั้งค่า" แล้วพิมพ์ <code id="mfaSecret" class="mfa-secret"></code></div>
+        </div>
+        <label>รหัส 6 หลักจากแอป Authenticator <input id="mfaCode" inputmode="numeric" autocomplete="one-time-code" maxlength="12" placeholder="000000"></label>
+        <div class="note" id="mfaHelp">ทำโทรศัพท์หาย: ใส่รหัสสำรอง (เช่น ABCDE-FGHIJ) แทนได้ หรือติดต่อ Central Admin ให้รีเซ็ต MFA</div>
+      </div>
+      <div id="mfaRecovery" class="mfa" hidden>
+        <div class="mfa-h">✅ ตั้ง MFA สำเร็จ — เก็บรหัสสำรองนี้ไว้</div>
+        <p class="note">ใช้แทนรหัส 6 หลักเมื่อไม่มีโทรศัพท์ แต่ละรหัสใช้ได้ครั้งเดียว ระบบจะไม่แสดงรหัสชุดนี้อีก จดหรือพิมพ์เก็บไว้ในที่ปลอดภัย</p>
+        <ol id="mfaCodes" class="mfa-codes"></ol>
+        <button type="button" id="mfaCopy">คัดลอกรหัสสำรอง</button>
+      </div>
       <div class="alert bad" id="loginErr" hidden></div>
-      <button class="primary" type="submit">เข้าสู่ระบบ</button>
+      <button class="primary" type="submit" id="loginBtn">เข้าสู่ระบบ</button>
+      <button type="button" class="link" id="mfaCancel" hidden>‹ กลับไปใส่ชื่อผู้ใช้</button>
       <p class="note">สำหรับเจ้าหน้าที่กรมธนารักษ์ · ข้อมูลครุภัณฑ์และภาพกล้องอยู่ในเครือข่ายของหน่วยงานเท่านั้น</p>
     </form>
   </section>

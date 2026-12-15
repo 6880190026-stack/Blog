@@ -133,6 +133,12 @@ const PAGES = {
     'กรองตามผู้ใช้ ประเภทข้อมูล และช่วงวันที่ แล้วกด **ค้นหา**',
     'ทุกการสร้าง แก้ไข นำเข้า อนุมัติ และเข้าสู่ระบบมีบันทึก ระบุผู้ทำและเวลา',
   ] },
+  compliance: { title: 'ควบคุมและตรวจสอบ', steps: [
+    '**ความถูกต้องของ Log** ตรวจว่า Audit Log ไม่ถูกแก้ไขหรือลบ และสำเนาส่งไปถังเก็บแล้ว',
+    'ทุกเดือนเปิด **ทบทวน Log** ดูสรุป ตรวจรายการผิดปกติ แล้วกด **บันทึกผลการทบทวน**',
+    { who: 'central', t: 'ทุกไตรมาสเปิด **ทบทวนสิทธิ์ผู้ใช้** ปิดบัญชีที่ไม่ใช้ แล้วบันทึกผล' },
+    'ติดตามการแก้ไขข้อบกพร่องที่ **ติดตาม Finding** ปิดได้เมื่อมีหลักฐานและทดสอบซ้ำผ่าน',
+  ] },
   pick: { title: 'เลือกอาคาร', steps: [
     'เลือกจังหวัดด้านซ้าย แล้วคลิกการ์ดอาคารเพื่อเปิดผัง 3 มิติ',
     { who: 'admin', t: '**นำเข้าผัง PDF** สร้างผัง 3 มิติและทะเบียนจากไฟล์ผังของกรม' },
@@ -165,7 +171,7 @@ export function keyFor(h) {
   if (/^#\/equipment\/[^/?]+/.test(h)) return 'eqdetail';
   if (/^#\/equipment/.test(h)) return 'eq';
   if (/^#\/inventory\/(new|req\/[^/]+\/edit)/.test(h)) return 'reqform';
-  const m = h.match(/^#\/(locations|software|inventory|changes|reference|issues|audit|site|province|cctv)/);
+  const m = h.match(/^#\/(locations|software|inventory|changes|reference|issues|audit|compliance|site|province|cctv)/);
   return m ? ({ locations: 'loc', software: 'sw', inventory: 'inv', changes: 'chg', reference: 'ref', province: 'pick', cctv: 'pick' }[m[1]] || m[1]) : null;
 }
 

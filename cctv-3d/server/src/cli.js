@@ -9,6 +9,9 @@
 //       สร้างอาคารในผัง 3 มิติ (ถ้ายังไม่มี) อัปโหลดผังทุกชั้น แล้วนำเข้าทะเบียนครุภัณฑ์ ทำซ้ำได้
 //       ใช้บัญชีจาก CLI_USERNAME + NEW_ADMIN_PASSWORD
 //
+//   node src/cli.js reset-mfa <username>
+//       ล้าง MFA ของบัญชี (เช่น Central Admin คนเดียวทำโทรศัพท์หาย) ผู้ใช้ต้องตั้ง MFA ใหม่ตอนล็อกอินครั้งถัดไป
+//
 //   node src/cli.js disable-user <username>
 //       ปิดใช้งานบัญชี (เช่น บัญชีชั่วคราวสำหรับนำเข้า) และลบ session ที่ค้างอยู่
 //
@@ -25,6 +28,7 @@
 //   node src/cli.js software-link <Sticker>=<เลขครุภัณฑ์> [...] [--note "เหตุผล"]
 //       ผูกซอฟต์แวร์ที่มีเลข Sticker นั้นกับเครื่องที่ระบุ (เช่น 6306-0585=C.6302-0579) บันทึก Audit ในชื่อผู้รัน
 import { pool, migrate, q } from './db.js';
+import { config } from './config.js';
 import { store } from './storage.js';
 import { hashPassword, checkPasswordPolicy } from './auth.js';
 import { createApp } from './app.js';
@@ -61,6 +65,14 @@ async function disableUser(username) {
   console.log(`ปิดใช้งานบัญชี ${username} แล้ว`);
 }
 
+async function resetMfa(username) {
+  const r = await q(`UPDATE users SET mfa_secret=NULL, mfa_enabled_at=NULL, mfa_last_step=NULL, mfa_recovery=NULL WHERE username=$1 RETURNING id`, [username || '']);
+  if (!r.rowCount) return die(`ไม่พบผู้ใช้ ${username}`);
+  await q('DELETE FROM sessions WHERE user_id=$1', [r.rows[0].id]);
+  await q(`INSERT INTO audit_log (username, action, target, detail) VALUES ('cli', 'user_updated', $1, '{"mfa_reset":true}')`, [username]);
+  console.log(`ล้าง MFA ของ ${username} แล้ว ต้องตั้งใหม่ตอนล็อกอินครั้งถัดไป`);
+}
+
 async function importPlan(prefix) {
   const site = flag('site'); const provName = flag('province'); const name = flag('name', site);
   const floors = Number(flag('floors', '1')); const width = Number(flag('width', '40')); const depth = Number(flag('depth', '24'));
@@ -92,6 +104,8 @@ async function importBatch(prefix) {
 
 /** เปิดแอปในโปรเซสนี้แล้วเข้าสู่ระบบ เรียก API ผ่าน localhost */
 async function session() {
+  // CLI เข้าฐานข้อมูลได้โดยตรงอยู่แล้ว จึงไม่บังคับ MFA กับบัญชีชั่วคราวที่ใช้นำเข้า (บัญชีที่ตั้ง MFA ไว้แล้วยังต้องใส่รหัส)
+  config.mfaRoles = [];
   const server = createApp().listen(0);
   await new Promise((r) => server.once('listening', r));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -183,6 +197,7 @@ try {
   else if (cmd === 'import-plan') await importPlan(rest[0]);
   else if (cmd === 'import-batch') await importBatch(rest[0]);
   else if (cmd === 'disable-user') await disableUser(rest[0]);
+  else if (cmd === 'reset-mfa') await resetMfa(rest[0]);
   else if (cmd === 'import-software') await importSoftware(rest[0]);
   else if (cmd === 'software-link') {
     const pairs = rest.filter((x, i) => x.includes('=') && rest[i - 1] !== '--note');
@@ -204,7 +219,7 @@ try {
     const sess = await session();
     try { const r = (await sess.call('POST', '/api/v1/software/rematch', {})).data; console.log(`จับคู่ซอฟต์แวร์กับเครื่องใหม่: ตรวจ ${r.checked} รายการ ผูกเพิ่ม ${r.linked}`); } finally { sess.close(); }
   }
-  else die('คำสั่งที่มี: create-admin, disable-user, import-plan, import-batch, import-software, software-rematch, software-link');
+  else die('คำสั่งที่มี: create-admin, disable-user, reset-mfa, import-plan, import-batch, import-software, software-rematch, software-link');
 } catch (e) {
   die(e.message);
 } finally {

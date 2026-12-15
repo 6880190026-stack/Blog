@@ -1653,12 +1653,17 @@ async function openUsers() {
   const provName = (ids) => (ids ? ids.map((id) => state.provinces.find((p) => p.id === id)?.name || id).join(', ') : 'ทุกจังหวัด');
   const provOpts = state.provinces.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
   showDialog(`<h2>ผู้ใช้</h2>
-    <div class="scroll"><table class="grid"><tr><th>ชื่อผู้ใช้</th><th>สิทธิ์</th><th>จังหวัด</th><th></th></tr>${users.map((u) => `
-      <tr><td>${esc(u.username)}<div class="note">${esc(u.display_name)}</div></td>
+    <div class="scroll"><table class="grid"><tr><th>ชื่อผู้ใช้</th><th>สิทธิ์</th><th>จังหวัด</th><th>MFA</th><th>ล็อกอินล่าสุด</th><th></th></tr>${users.map((u) => `
+      <tr${u.disabled ? ' class="dim"' : ''}><td>${esc(u.username)}<div class="note">${esc(u.display_name)}${u.disabled ? ' · ปิดบัญชีแล้ว' : ''}</div></td>
       <td><select data-role-of="${u.id}">${Object.entries(ROLE_TH).map(([k, t]) => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${t}</option>`).join('')}</select></td>
       <td class="note">${esc(provName(u.province_ids))}</td>
+      <td>${u.mfa_enabled ? `<span class="badge on" title="รหัสสำรองเหลือ ${u.mfa_recovery_left} ชุด">เปิดแล้ว</span>`
+        : u.mfa_required ? '<span class="badge warnb" title="ต้องตั้ง MFA ตอนล็อกอินครั้งถัดไป">ยังไม่ตั้ง</span>' : '<span class="note">–</span>'}</td>
+      <td class="note">${u.last_login_at ? new Date(u.last_login_at).toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' }) : 'ยังไม่เคย'}</td>
       <td>${u.id === state.me.id ? '<span class="note">คุณ</span>' : `<button type="button" data-toggle="${u.id}" data-dis="${u.disabled ? 1 : 0}">${u.disabled ? 'เปิดใช้' : 'ปิดบัญชี'}</button>`}
-        <button type="button" data-reset="${u.id}">ตั้งรหัสใหม่</button></td></tr>`).join('')}</table></div>
+        <button type="button" data-reset="${u.id}">ตั้งรหัสใหม่</button>
+        ${u.mfa_enabled && u.id !== state.me.id ? `<button type="button" data-mfa-reset="${u.id}" data-name="${esc(u.username)}" title="ใช้เมื่อผู้ใช้ทำโทรศัพท์หาย ผู้ใช้ต้องตั้ง MFA ใหม่ตอนล็อกอินครั้งถัดไป">รีเซ็ต MFA</button>` : ''}</td></tr>`).join('')}</table></div>
+    <p class="note">ผู้ดูแลระบบต้องใช้ MFA (รหัส 6 หลักจากแอป Authenticator) ทุกครั้งที่เข้าระบบ · ทบทวนสิทธิ์รายไตรมาสได้ที่เมนู ควบคุมและตรวจสอบ</p>
     <h3>เพิ่มผู้ใช้</h3>
     <div class="form">
       <div class="row">
@@ -1685,6 +1690,12 @@ async function openUsers() {
       if (pw) api(`/users/${b.dataset.reset}`, { method: 'PATCH', body: { password: pw } }).then(() => log('ตั้งรหัสผ่านใหม่แล้ว', 'ok')).catch((e) => alert(e.message));
     };
   });
+  body.querySelectorAll('[data-mfa-reset]').forEach((b) => {
+    b.onclick = () => {
+      if (!confirm(`รีเซ็ต MFA ของ ${b.dataset.name}? ผู้ใช้จะถูกออกจากระบบทุกเครื่อง และต้องสแกน QR ตั้งใหม่ตอนล็อกอินครั้งถัดไป`)) return;
+      api(`/users/${b.dataset.mfaReset}`, { method: 'PATCH', body: { mfa_reset: true } }).then(() => { log('รีเซ็ต MFA แล้ว', 'ok'); openUsers(); }).catch((e) => alert(e.message));
+    };
+  });
   onDialogClose(async (v) => {
     if (v !== 'create') return;
     const prov = [...$('nuProv').selectedOptions].map((o) => Number(o.value));
@@ -1701,22 +1712,56 @@ function show(view) {
   for (const id of ['loginView', 'pickView', 'siteView', 'assetView']) $(id).hidden = id !== view;
   if (view === 'siteView') resize();
 }
+// ล็อกอิน 3 สถานะ: ชื่อผู้ใช้+รหัสผ่าน → (ผู้ดูแล) รหัส 6 หลัก / ตั้ง MFA → (ตั้งครั้งแรก) แสดงรหัสสำรอง
+const login = { ticket: null, stage: 'creds' };
+function loginStage(stage, data = {}) {
+  login.stage = stage;
+  $('loginCreds').hidden = stage !== 'creds';
+  $('mfaStep').hidden = !['verify', 'enroll'].includes(stage);
+  $('mfaEnroll').hidden = stage !== 'enroll';
+  $('mfaRecovery').hidden = stage !== 'recovery';
+  $('mfaCancel').hidden = stage === 'creds' || stage === 'recovery';
+  $('loginBtn').textContent = { creds: 'เข้าสู่ระบบ', verify: 'ยืนยันรหัส', enroll: 'ยืนยันและเปิดใช้ MFA', recovery: 'บันทึกรหัสสำรองแล้ว เข้าสู่ระบบ' }[stage];
+  $('mfaHelp').hidden = stage !== 'verify';
+  $('loginUser').required = $('loginPass').required = stage === 'creds';
+  if (stage === 'enroll') { $('mfaQr').src = data.qr; $('mfaSecret').textContent = data.secret.replace(/(.{4})/g, '$1 ').trim(); }
+  if (stage === 'recovery') $('mfaCodes').innerHTML = data.recovery.map((c) => `<li><code>${esc(c)}</code></li>`).join('');
+  if (stage === 'verify' || stage === 'enroll') { $('mfaCode').value = ''; setTimeout(() => $('mfaCode').focus(), 0); }
+  if (stage === 'creds') { login.ticket = null; $('mfaQr').removeAttribute('src'); }
+}
 function showLogin(msg) {
   state.me = null;
   show('loginView');
+  loginStage('creds');
   $('loginErr').hidden = !msg;
   $('loginErr').textContent = msg || '';
   $('loginUser').focus();
 }
+$('mfaCancel').onclick = () => { loginStage('creds'); $('loginErr').hidden = true; $('loginPass').focus(); };
+$('mfaCopy').onclick = () => {
+  const t = [...$('mfaCodes').querySelectorAll('code')].map((c) => c.textContent).join('\n');
+  navigator.clipboard?.writeText(t).then(() => { $('mfaCopy').textContent = 'คัดลอกแล้ว ✓'; }).catch(() => {});
+};
 $('loginForm').addEventListener('submit', async (e) => {
   e.preventDefault();
+  $('loginErr').hidden = true;
   try {
-    await api('/auth/login', { method: 'POST', body: { username: $('loginUser').value, password: $('loginPass').value } });
-    $('loginPass').value = '';
+    if (login.stage === 'recovery') { loginStage('creds'); await boot(); return; }
+    if (login.stage === 'creds') {
+      const r = await api('/auth/login', { method: 'POST', body: { username: $('loginUser').value, password: $('loginPass').value } });
+      $('loginPass').value = '';
+      if (r.mfa) { login.ticket = r.ticket; loginStage(r.mfa, r); return; }
+    } else {
+      const r = await api('/auth/mfa', { method: 'POST', body: { ticket: login.ticket, code: $('mfaCode').value } });
+      if (r.recovery) { loginStage('recovery', r); return; }
+      loginStage('creds');
+    }
     await boot();
   } catch (err) {
+    if (err.data?.restart || err.status === 429) loginStage('creds');
     $('loginErr').hidden = false;
     $('loginErr').textContent = err.message;
+    if (login.stage !== 'creds') $('mfaCode').select();
   }
 });
 async function logout() {

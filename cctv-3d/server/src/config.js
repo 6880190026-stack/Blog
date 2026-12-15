@@ -25,4 +25,10 @@ export const config = {
   gatewayTimeoutMs: Number(env.GATEWAY_TIMEOUT_MS || 8000),
   // ต้นทางที่ Live View เปิดใน iframe ได้ (Gateway ของแต่ละไซต์) คั่นด้วยช่องว่าง
   streamOrigins: env.STREAM_ORIGINS || '',
+  // บทบาทที่ต้องใช้ MFA (TOTP) คั่นด้วยจุลภาค ค่าว่าง = ไม่บังคับ (ผู้ที่ตั้ง MFA ไว้แล้วยังต้องใส่รหัสเสมอ)
+  mfaRoles: (env.MFA_REQUIRED_ROLES ?? 'admin').split(',').map((x) => x.trim()).filter(Boolean),
+  // ถังเก็บสำเนา Audit Log (ตั้ง Retention ไว้ที่ถัง) ว่าง = เก็บในถังหลักใต้ audit-archive/
+  auditArchiveBucket: env.AUDIT_ARCHIVE_BUCKET || '',
+  appCommit: env.APP_COMMIT || '',
+  mfaIssuer: env.MFA_ISSUER || 'CCTV3D กรมธนารักษ์',
 };

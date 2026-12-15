@@ -101,21 +101,71 @@ export function csrfGuard(req, res, next) {
   next();
 }
 
-// จำกัดการล็อกอินผิด: 10 ครั้งต่อ 15 นาที ต่อ IP+ชื่อผู้ใช้
-const fails = new Map();
-export function loginBlocked(key) {
-  const f = fails.get(key);
-  if (!f) return false;
-  if (Date.now() - f.first > 15 * 60 * 1000) { fails.delete(key); return false; }
-  return f.count >= 10;
+// จำกัดการล็อกอินผิด: 10 ครั้งต่อ 15 นาที ต่อ IP+ชื่อผู้ใช้ (เก็บในฐานข้อมูล ทุก instance เห็นตัวนับเดียวกัน)
+export const LOGIN_MAX_FAILS = 10;
+export async function loginBlocked(key) {
+  const r = await q(`SELECT count FROM login_attempts WHERE key=$1 AND first_at > now() - interval '15 minutes'`, [key]);
+  return (r.rows[0]?.count || 0) >= LOGIN_MAX_FAILS;
 }
-export function loginFailed(key) {
-  const f = fails.get(key);
-  if (!f || Date.now() - f.first > 15 * 60 * 1000) fails.set(key, { count: 1, first: Date.now() });
-  else f.count++;
-  if (fails.size > 10000) fails.clear();
+/** นับครั้งที่ผิด คืนจำนวนครั้งในช่วง 15 นาทีนี้ */
+export async function loginFailed(key) {
+  const r = await q(`INSERT INTO login_attempts (key, count, first_at) VALUES ($1, 1, now())
+    ON CONFLICT (key) DO UPDATE SET
+      count = CASE WHEN login_attempts.first_at > now() - interval '15 minutes' THEN login_attempts.count + 1 ELSE 1 END,
+      first_at = CASE WHEN login_attempts.first_at > now() - interval '15 minutes' THEN login_attempts.first_at ELSE now() END
+    RETURNING count`, [key]);
+  return r.rows[0].count;
 }
-export const loginOk = (key) => fails.delete(key);
+export const loginOk = (key) => q('DELETE FROM login_attempts WHERE key=$1', [key]);
+
+// ---------------------------------------------------------------- MFA แบบ TOTP (RFC 6238: SHA-1, 30 วินาที, 6 หลัก)
+const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+export function base32Encode(buf) {
+  let bits = 0, val = 0, out = '';
+  for (const b of buf) {
+    val = (val << 8) | b; bits += 8;
+    while (bits >= 5) { out += B32[(val >>> (bits - 5)) & 31]; bits -= 5; }
+  }
+  if (bits > 0) out += B32[(val << (5 - bits)) & 31];
+  return out;
+}
+export function base32Decode(s) {
+  const clean = String(s).toUpperCase().replace(/[^A-Z2-7]/g, '');
+  let bits = 0, val = 0;
+  const out = [];
+  for (const c of clean) {
+    val = (val << 5) | B32.indexOf(c); bits += 5;
+    if (bits >= 8) { out.push((val >>> (bits - 8)) & 255); bits -= 8; }
+  }
+  return Buffer.from(out);
+}
+export const newTotpSecret = () => base32Encode(crypto.randomBytes(20));
+export function totpAt(secret, step) {
+  const msg = Buffer.alloc(8);
+  msg.writeBigUInt64BE(BigInt(step));
+  const h = crypto.createHmac('sha1', base32Decode(secret)).update(msg).digest();
+  const o = h[h.length - 1] & 15;
+  return String((h.readUInt32BE(o) & 0x7fffffff) % 1e6).padStart(6, '0');
+}
+/** ตรวจรหัส 6 หลัก ยอมเวลาคลาด ±30 วินาที คืนช่วงเวลา (step) ที่ตรง หรือ null; ห้ามใช้ step เดิมซ้ำ */
+export function verifyTotp(secret, code, lastStep = null, now = Date.now()) {
+  const c = String(code || '').replace(/\s/g, '');
+  if (!/^\d{6}$/.test(c)) return null;
+  const cur = Math.floor(now / 30000);
+  for (const step of [cur - 1, cur, cur + 1]) {
+    if (lastStep != null && step <= Number(lastStep)) continue;
+    if (crypto.timingSafeEqual(Buffer.from(totpAt(secret, step)), Buffer.from(c))) return step;
+  }
+  return null;
+}
+/** รหัสสำรอง 8 ชุด รูปแบบ XXXXX-XXXXX (เก็บเฉพาะค่าแฮช) */
+export function newRecoveryCodes() {
+  const codes = Array.from({ length: 8 }, () => base32Encode(crypto.randomBytes(7)).slice(0, 10).replace(/^(.{5})/, '$1-'));
+  return { codes, hashes: codes.map((c) => sha(c.replace('-', ''))) };
+}
+export const recoveryHash = (code) => sha(String(code || '').toUpperCase().replace(/[^A-Z2-7]/g, ''));
+export const mfaRequired = (u) => config.mfaRoles.includes(u.role) || !!u.mfa_enabled_at;
+export const hashToken = sha;
 
 export async function bootstrapAdmin() {
   const { username, password } = config.bootstrapAdmin;
@@ -133,4 +183,6 @@ export async function bootstrapAdmin() {
 
 export async function cleanupSessions() {
   await q('DELETE FROM sessions WHERE expires_at < now()');
+  await q('DELETE FROM mfa_tickets WHERE expires_at < now()');
+  await q(`DELETE FROM login_attempts WHERE first_at < now() - interval '1 day'`);
 }

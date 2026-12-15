@@ -8,7 +8,10 @@ const OP_TH = { UNKNOWN: 'ไม่ทราบ', ONLINE: 'ออนไลน์
 const CR_TH = { LOW: 'ต่ำ', MEDIUM: 'ปานกลาง', HIGH: 'สูง', CRITICAL: 'วิกฤต' };
 const CAT_TH = { IT_NETWORK: 'IT & Network', SECURITY: 'Security', POWER: 'Electrical & Power', FACILITY: 'Facility & Building', IOT: 'IoT & Other', OTHER: 'อื่น ๆ' };
 const LT_TH = { SITE: 'ไซต์', BUILDING: 'อาคาร', FLOOR: 'ชั้น', ROOM: 'โซน / ห้อง', OTHER: 'อื่น ๆ' };
-const ACTION_TH = { CREATE: 'สร้าง', UPDATE: 'แก้ไข', DELETE: 'ลบ', STATUS_CHANGE: 'เปลี่ยนสถานะ', TRANSFER: 'โอนย้าย', IMPORT: 'นำเข้า', EXPORT: 'ส่งออก' };
+const ACTION_TH = { CREATE: 'สร้าง', UPDATE: 'แก้ไข', DELETE: 'ลบ', STATUS_CHANGE: 'เปลี่ยนสถานะ', TRANSFER: 'โอนย้าย', IMPORT: 'นำเข้า', EXPORT: 'ส่งออก',
+  login: 'เข้าสู่ระบบ', logout: 'ออกจากระบบ', login_failed: 'รหัสผ่านผิด', mfa_failed: 'รหัส MFA ผิด', login_locked: 'บัญชีถูกล็อก', mfa_enrolled: 'ตั้ง MFA',
+  mfa_recovery_used: 'ใช้รหัสสำรอง MFA', password_changed: 'เปลี่ยนรหัสผ่าน', user_created: 'สร้างผู้ใช้', user_updated: 'แก้ไขผู้ใช้',
+  register_exported: 'ส่งออกทะเบียนไซต์', REVIEW_LOG: 'ทบทวน Log', REVIEW_ACCESS: 'ทบทวนสิทธิ์', system_started: 'ระบบเริ่มทำงาน (deploy)' };
 
 import { typeColorCss } from './type-colors.js';
 import { refresh as hintRefresh } from './hints.js';
@@ -875,6 +878,183 @@ async function auditPage(h) {
   });
 }
 
+// ------------------------------------------------------------------ ควบคุมและตรวจสอบ (ผลประเมินช่องว่าง Audit Log)
+const AST_TH = { OPEN: 'Open', IN_PROGRESS: 'In Progress', PENDING_VALIDATION: 'Pending Validation', CLOSED: 'Closed', DEFERRED: 'Deferred' };
+const ATYPE_TH = { CORRECTIVE: 'Corrective (แก้ไข)', PREVENTIVE: 'Preventive (ป้องกัน)', DETECTIVE: 'Detective (ตรวจจับ)', COMPENSATING: 'Compensating (ชดเชย)' };
+const ASEV_TH = { CRITICAL: 'Critical', HIGH: 'High', MEDIUM: 'Medium', LOW: 'Low' };
+const todayBkk = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Bangkok' });
+const daysAgo = (d) => (d ? Math.floor((Date.now() - new Date(d)) / 86400000) : null);
+
+async function compliancePage(h) {
+  setNav('comp');
+  if (!perm('audit.read') || H.me().province_ids) { main('<div class="alert bad">หน้านี้ใช้ได้เฉพาะ Central Admin และ Auditor ส่วนกลาง</div>'); return; }
+  const tab = parseHashQuery(h).get('tab') || 'integrity';
+  const tabs = [['integrity', 'ความถูกต้องของ Log'], ['log', 'ทบทวน Log'], ['access', 'ทบทวนสิทธิ์ผู้ใช้'], ['actions', 'ติดตาม Finding']];
+  const head = `<div class="page-h"><h1>ควบคุมและตรวจสอบ</h1></div>
+    <p class="note">การควบคุม Audit Log ตามแนวทาง CC7.2 / A.12.4 · บันทึกทุกรายการในหน้านี้แก้ไขหรือลบไม่ได้</p>
+    <div class="tabs">${tabs.map(([k, t]) => `<a class="btnlink ${k === tab ? 'tabon' : ''}" href="#/compliance?tab=${k}">${t}</a>`).join('')}</div>`;
+  main(`${head}<div class="note">กำลังตรวจ…</div>`);
+  if (tab === 'integrity') return cmpIntegrity(head);
+  if (tab === 'log') return cmpReview(head, 'log');
+  if (tab === 'access') return cmpReview(head, 'access');
+  return cmpActions(head);
+}
+
+async function cmpIntegrity(head) {
+  const d = (await api('/compliance/integrity')).data;
+  const c = d.chain, a = d.archive, lr = d.lastReview.log, ar = d.lastReview.access;
+  const due = (r, days) => (!r ? 'bad' : daysAgo(r.at) > days ? 'warn' : 'ok');
+  main(`${head}
+    <div class="cmp-grid">
+      <div class="cmp-card ${c.ok ? 'ok' : 'bad'}"><h3>Hash chain ของ Audit Log</h3>
+        <div class="big">${c.ok ? '✓ ครบถ้วน' : '✕ พบการแก้ไข'}</div>
+        <div class="note">ตรวจ ${c.total.toLocaleString('th-TH')} แถว เมื่อ ${fmtDT(c.checkedAt)}</div>
+        ${c.ok ? '<div class="note">ทุกแถวมีค่าแฮชต่อกันเป็นลูกโซ่ ถ้ามีใครแก้หรือลบแถวใดที่ระดับฐานข้อมูล ระบบจะตรวจพบที่นี่</div>'
+          : `<ul>${c.broken.map((x) => `<li>ลำดับ ${esc(x.seq)}: ${esc(x.reason)}</li>`).join('')}</ul>`}</div>
+      <div class="cmp-card ${a.pending && a.oldestPending && daysAgo(a.oldestPending) > 2 ? 'warn' : 'ok'}"><h3>สำเนา Log (ถังเก็บแก้ไขไม่ได้)</h3>
+        <div class="big">${a.batches.toLocaleString('th-TH')} ชุด</div>
+        <div class="note">ปลายทาง <span class="mono">${esc(a.destination)}</span>${a.retentionBucket ? ' · ตั้ง Retention 365 วัน' : ''}</div>
+        <div class="note">${a.last ? `ล่าสุด ${fmtDT(a.last.archivedAt)} ถึงลำดับ ${esc(a.last.lastSeq)}` : 'ยังไม่เคยส่ง'} · ค้างส่ง ${a.pending.toLocaleString('th-TH')} แถว (ส่งวันละครั้ง เฉพาะแถวก่อนวันนี้)</div>
+        ${isCentral() ? '<button id="cmpArchive" type="button">ส่งสำเนาที่ค้างตอนนี้</button>' : ''}</div>
+      <div class="cmp-card ${due(lr, d.policy.logReviewDays)}"><h3>ทบทวน Log ล่าสุด</h3>
+        <div class="big">${lr ? fmtD(lr.to) : 'ยังไม่เคย'}</div>
+        <div class="note">${lr ? `ช่วง ${fmtD(lr.from)} – ${fmtD(lr.to)} โดย ${esc(lr.by)} · ` : ''}กำหนดทุก ${d.policy.logReviewDays} วัน</div>
+        <a class="btnlink" href="#/compliance?tab=log">ทบทวน Log ›</a></div>
+      <div class="cmp-card ${due(ar, d.policy.accessReviewDays)}"><h3>ทบทวนสิทธิ์ผู้ใช้ล่าสุด</h3>
+        <div class="big">${ar ? fmtDT(ar.at) : 'ยังไม่เคย'}</div>
+        <div class="note">${ar ? `โดย ${esc(ar.by)} · ` : ''}กำหนดทุกไตรมาส (${d.policy.accessReviewDays} วัน)</div>
+        <a class="btnlink" href="#/compliance?tab=access">ทบทวนสิทธิ์ ›</a></div>
+    </div>
+    <h2 class="sec">ส่งออก Audit Log</h2>
+    <form id="cmpExp" class="filters">
+      <label>ตั้งแต่ <input type="date" name="from" value="${esc(new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10))}"></label>
+      <label>ถึง <input type="date" name="to" value="${todayBkk()}"></label>
+      <label><input type="checkbox" name="security" value="1"> เฉพาะเหตุการณ์ด้านความปลอดภัย</label>
+      <button class="primary">EXPORT EXCEL</button>
+    </form>
+    <p class="note">ไฟล์มีลำดับ chain และค่าแฮชของทุกแถว ใช้เทียบกับสำเนาในถังเก็บได้ · การส่งออกถูกบันทึกใน Audit Log · MFA บังคับสำหรับบทบาท: ${esc(d.mfaRoles.join(', ') || '–')}</p>`);
+  $('cmpExp').onsubmit = (ev) => {
+    ev.preventDefault();
+    const n = new URLSearchParams([...new FormData(ev.target)].filter(([, v]) => v));
+    location.href = `api/v1/compliance/audit-export?${n}`;
+  };
+  if ($('cmpArchive')) {
+    $('cmpArchive').onclick = async () => {
+      try { const r = (await api('/compliance/archive-now', { method: 'POST' })).data; flash(`ส่งสำเนาแล้ว ${r.sent} แถว`); cmpIntegrity(head); } catch (e) { flash(e.message, 'bad'); }
+    };
+  }
+}
+
+function sumLog(s) {
+  return `<div class="cmp-sum">
+    <span>ช่วง <b>${fmtD(s.from)} – ${fmtD(s.to)}</b></span><span>ทั้งหมด <b>${s.total.toLocaleString('th-TH')}</b> รายการ</span>
+    <span>เข้าระบบ <b>${s.logins}</b> ครั้ง (${s.users} คน)</span><span>นอกเวลาทำการ <b>${s.off_hours_logins}</b></span>
+    <span class="${s.failed ? 'overdue' : ''}">รหัสผิด <b>${s.failed}</b></span><span class="${s.locked ? 'overdue' : ''}">บัญชีถูกล็อก <b>${s.locked}</b></span>
+    <span>เปลี่ยนแปลงบัญชี/สิทธิ์ <b>${s.account_changes}</b></span><span>ส่งออกข้อมูล <b>${s.exports}</b></span><span>ลบข้อมูล <b>${s.deletes}</b></span>
+    <span>Hash chain <b>${s.chainOk ? '✓ ครบถ้วน' : '✕ พบการแก้ไข'}</b></span></div>
+    ${s.topActions?.length ? `<div class="note">การกระทำที่พบมาก: ${s.topActions.map((x) => `${esc(ACTION_TH[x.action] || x.action)} ${x.n}`).join(' · ')}</div>` : ''}`;
+}
+function sumAccess(s) {
+  return `<div class="cmp-sum"><span>บัญชีทั้งหมด <b>${s.users}</b></span><span>ใช้งาน <b>${s.active}</b></span><span>ปิดแล้ว <b>${s.disabled}</b></span>
+    <span>ผู้ใช้ส่วนกลาง <b>${s.central}</b></span>${Object.entries(s.byRole).map(([k, v]) => `<span>${esc(k)} <b>${v}</b></span>`).join('')}</div>
+    ${s.noMfa.length ? `<div class="note overdue">ผู้ดูแลที่ยังไม่ตั้ง MFA: ${s.noMfa.map(esc).join(', ')}</div>` : ''}
+    ${s.inactive.length ? `<div class="note overdue">ไม่ได้ใช้งานเกิน 90 วัน: ${s.inactive.map(esc).join(', ')}</div>` : ''}`;
+}
+
+async function cmpReview(head, kind, form = {}) {
+  const canSave = kind === 'log' || isCentral();
+  const from = form.from || '', to = form.to || '';
+  const [sum, hist, users] = await Promise.all([
+    api(`/compliance/review-summary?kind=${kind}${kind === 'log' && from ? `&from=${from}` : ''}${kind === 'log' && to ? `&to=${to}` : ''}`).then((r) => r.data),
+    api(`/compliance/reviews?kind=${kind}`).then((r) => r.data),
+    kind === 'access' ? api('/compliance/access').then((r) => r.data) : null]);
+  const userTable = users ? `<div class="tblwrap"><table class="grid"><tr><th>ชื่อผู้ใช้</th><th>บทบาท</th><th>ขอบเขต</th><th>MFA</th><th>ล็อกอินล่าสุด</th><th>สถานะ</th></tr>
+    ${users.map((u) => `<tr${u.disabled ? ' class="dim"' : ''}><td>${esc(u.username)}<div class="note">${esc(u.displayName)}</div></td><td>${esc(u.roleName)}</td><td class="note">${esc(u.scope)}</td>
+      <td>${u.mfa ? '<span class="badge on">เปิดแล้ว</span>' : u.mfaRequired ? '<span class="badge warnb">ยังไม่ตั้ง</span>' : '–'}</td>
+      <td>${u.lastLoginAt ? fmtDT(u.lastLoginAt) : 'ยังไม่เคย'}${u.inactive ? '<div class="note overdue">ไม่ใช้งานเกิน 90 วัน</div>' : ''}</td>
+      <td>${u.disabled ? 'ปิดแล้ว' : 'ใช้งาน'}</td></tr>`).join('')}</table></div>` : '';
+  main(`${head}
+    <section class="box">
+      <h2 class="sec">${kind === 'log' ? 'ทบทวน Audit Log' : 'ทบทวนสิทธิ์ผู้ใช้ (รายไตรมาส)'}</h2>
+      <p class="note">${kind === 'log'
+        ? 'ดูรายการใน Audit Log ของช่วงนี้ (หรือส่งออกเป็น Excel) ตรวจเหตุการณ์ผิดปกติ แล้วบันทึกผลด้านล่าง ระบบสรุปตัวเลขให้อัตโนมัติและเก็บไว้กับผลทบทวน'
+        : 'ตรวจว่าแต่ละบัญชียังจำเป็นและได้สิทธิ์น้อยที่สุดเท่าที่ต้องใช้ ปรับสิทธิ์หรือปิดบัญชีที่เมนู ผู้ใช้ แล้วบันทึกผล'}</p>
+      ${kind === 'log' ? `<form id="rvRange" class="filters"><label>ตั้งแต่ <input type="date" name="from" value="${esc(sum.from)}"></label>
+        <label>ถึง <input type="date" name="to" value="${esc(sum.to)}"></label><button>สรุปใหม่</button>
+        <a class="btnlink" href="#/audit?from=${esc(sum.from)}&to=${esc(sum.to)}T23:59:59">เปิด Audit Log ช่วงนี้ ›</a>
+        <a class="btnlink" href="api/v1/compliance/audit-export?from=${esc(sum.from)}&to=${esc(sum.to)}">EXPORT EXCEL</a></form>`
+        : `<div class="actions"><a class="btnlink" href="api/v1/compliance/access/export">EXPORT รายชื่อและสิทธิ์ (Excel)</a></div>`}
+      ${kind === 'log' ? sumLog(sum) : sumAccess(sum)}
+      ${userTable}
+      ${canSave ? `<form id="rvForm" class="form">
+        <label>สิ่งที่พบ / การดำเนินการ <textarea name="findings" rows="3" maxlength="4000" placeholder="${kind === 'log' ? 'เช่น รหัสผิดของ op1 5 ครั้ง ตรวจแล้วเป็นเจ้าของบัญชีลืมรหัส' : 'เช่น ปิดบัญชี temp.import, ลดสิทธิ์ user1 เป็นผู้ดู'}"></textarea></label>
+        <label>หมายเหตุ <input name="note" maxlength="2000"></label>
+        <label class="check"><input type="checkbox" name="confirm" value="1" required><span> ข้าพเจ้าได้ทบทวน${kind === 'log' ? ' Audit Log ช่วงนี้' : 'สิทธิ์ผู้ใช้ทุกบัญชี'}แล้ว</span></label>
+        <div><button class="primary">บันทึกผลการทบทวน</button></div><div id="rvErr"></div></form>`
+        : '<p class="note">การบันทึกผลทบทวนสิทธิ์ทำได้เฉพาะ Central Admin</p>'}
+    </section>
+    <h2 class="sec">ประวัติการทบทวน</h2>
+    <section class="box">${hist.length ? `<div class="tblwrap"><table class="grid"><tr><th>บันทึกเมื่อ</th><th>ผู้ทบทวน</th>${kind === 'log' ? '<th>ช่วงที่ทบทวน</th>' : ''}<th>สิ่งที่พบ</th><th>หมายเหตุ</th></tr>
+      ${hist.map((x) => `<tr><td>${fmtDT(x.reviewedAt)}</td><td>${esc(x.reviewedBy)}</td>${kind === 'log' ? `<td>${fmtD(x.from)} – ${fmtD(x.to)}<div class="note">${(x.summary.total || 0).toLocaleString('th-TH')} รายการ</div></td>` : ''}
+        <td>${esc(x.findings) || '<span class="note">ไม่พบสิ่งผิดปกติ</span>'}</td><td>${esc(x.note)}</td></tr>`).join('')}</table></div>` : '<div class="note">ยังไม่มีการบันทึก</div>'}</section>`);
+  if ($('rvRange')) {
+    $('rvRange').onsubmit = (ev) => { ev.preventDefault(); const f = new FormData(ev.target); cmpReview(head, kind, { from: f.get('from'), to: f.get('to') }); };
+  }
+  if ($('rvForm')) {
+    $('rvForm').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const f = new FormData(ev.target);
+      try {
+        await api('/compliance/reviews', { method: 'POST', body: { kind, from: sum.from, to: sum.to, findings: f.get('findings'), note: f.get('note'), confirm: f.get('confirm') === '1' } });
+        flash('บันทึกผลการทบทวนแล้ว');
+        cmpReview(head, kind);
+      } catch (e) { $('rvErr').innerHTML = errorBox(e); }
+    };
+  }
+}
+
+async function cmpActions(head) {
+  const rows = (await api('/compliance/actions')).data;
+  const open = rows.filter((x) => !['CLOSED', 'DEFERRED'].includes(x.status)).length;
+  main(`${head}
+    <div class="page-h"><h2 class="sec">ทะเบียนติดตาม Finding (Audit Action Tracker)</h2><div class="actions"><button class="primary" id="aaNew">+ เพิ่ม Finding</button></div></div>
+    <p class="note">ค้างดำเนินการ ${open} จาก ${rows.length} รายการ · ขั้นตอน Open → In Progress → Pending Validation → Closed · ปิดได้เมื่อมีหลักฐานและผลทดสอบซ้ำ PASS</p>
+    <section class="box"><div class="tblwrap"><table class="grid cmp-act"><tr><th>รหัส</th><th>Finding / Control</th><th>การแก้ไข</th><th>ผู้รับผิดชอบ</th><th>กำหนด</th><th>สถานะ</th><th></th></tr>
+      ${rows.map((x) => `<tr><td class="mono">${esc(x.code)}<div class="sev-${esc(x.severity)} note">${esc(ASEV_TH[x.severity])}</div></td>
+        <td>${esc(x.finding)}<div class="note">${esc(x.controlRef)}</div></td>
+        <td>${esc(x.remediation)}<div class="note">${esc(ATYPE_TH[x.remediationType] || x.remediationType)}</div>${x.evidence ? `<div class="note">หลักฐาน: ${esc(x.evidence)}</div>` : ''}</td>
+        <td>${esc(x.ownerRole)}</td>
+        <td class="${x.overdue ? 'overdue' : ''}">${fmtD(x.dueDate)}${x.overdue ? '<div>เลยกำหนด</div>' : ''}</td>
+        <td><b class="st-${esc(x.status)}">${esc(AST_TH[x.status])}</b>${x.retestDate ? `<div class="note">ทดสอบซ้ำ ${fmtD(x.retestDate)} ${esc(x.retestResult)}</div>` : ''}</td>
+        <td><button type="button" data-aa="${x.actionId}">แก้ไข</button></td></tr>`).join('')}</table></div></section>`);
+  const edit = (x = {}) => {
+    const f = (k, label, v, extra = '') => `<label>${label} <input name="${k}" value="${esc(v ?? '')}" ${extra}></label>`;
+    const ta = (k, label, v) => `<label>${label} <textarea name="${k}" rows="2">${esc(v ?? '')}</textarea></label>`;
+    const sel = (k, label, list, v) => `<label>${label} <select name="${k}">${Object.entries(list).map(([a, b]) => `<option value="${a}" ${a === v ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select></label>`;
+    H.showDialog(`<h2>${x.code ? `แก้ไข ${esc(x.code)}` : 'เพิ่ม Finding'}</h2><div id="aaForm" class="form">
+      ${ta('finding', 'Finding / สิ่งที่ตรวจพบ', x.finding)}
+      <div class="row">${f('controlRef', 'Control อ้างอิง', x.controlRef, 'placeholder="เช่น CC6.1"')}${sel('severity', 'ระดับ', ASEV_TH, x.severity || 'MEDIUM')}</div>
+      ${ta('rootCause', 'สาเหตุราก (Root cause)', x.rootCause)}
+      ${ta('remediation', 'การแก้ไข (Remediation)', x.remediation)}
+      <div class="row">${sel('remediationType', 'ประเภท', ATYPE_TH, x.remediationType || 'CORRECTIVE')}${f('ownerRole', 'ผู้รับผิดชอบ (ตำแหน่ง)', x.ownerRole)}${f('dueDate', 'กำหนดเสร็จ', x.dueDate, 'type="date"')}</div>
+      <div class="row">${sel('status', 'สถานะ', AST_TH, x.status || 'OPEN')}${f('retestDate', 'วันที่ทดสอบซ้ำ', x.retestDate, 'type="date"')}${sel('retestResult', 'ผลทดสอบซ้ำ', { '': '–', PASS: 'PASS', FAIL: 'FAIL' }, x.retestResult || '')}</div>
+      ${ta('evidence', 'หลักฐานการปิด (Evidence of closure)', x.evidence)}
+      </div>`, [['save', 'บันทึก']]);
+    H.onDialogClose(async (v) => {
+      if (v !== 'save') return;
+      const body = Object.fromEntries([...$('aaForm').querySelectorAll('[name]')].map((el) => [el.name, el.value]));
+      for (const k of ['dueDate', 'retestDate']) if (!body[k]) body[k] = null;
+      try {
+        await api(x.actionId ? `/compliance/actions/${x.actionId}` : '/compliance/actions', { method: x.actionId ? 'PATCH' : 'POST', body });
+        flash('บันทึกแล้ว');
+        cmpActions(head);
+      } catch (e) { flash(e.message, 'bad'); edit({ ...x, ...body }); }
+    });
+  };
+  $('aaNew').onclick = () => edit();
+  $('assetMain').querySelectorAll('[data-aa]').forEach((b) => { b.onclick = () => edit(rows.find((x) => String(x.actionId) === b.dataset.aa)); });
+}
+
 // ------------------------------------------------------------------ เบิก-ยืม-คืน (Inventory)
 const ICAT_TH = { CCTV: 'CCTV', COMPUTER: 'Computer', NETWORK: 'Network', POWER: 'Power', ACCESSORY: 'Accessory', OTHER: 'อื่น ๆ' };
 const ICAT_IC = { CCTV: '◉', COMPUTER: '▭', NETWORK: '⇄', POWER: '⚡', ACCESSORY: '✚', OTHER: '◇' };
@@ -1155,7 +1335,7 @@ async function reqDetail(id) {
 const UUID_RE = '[0-9a-fA-F-]{36}';
 /** คืน true ถ้าเป็นเส้นทางของโมดูลสินทรัพย์ */
 export function isAssetRoute(h) {
-  return h === '' || h === '#' || h === '#/' || /^#\/(equipment|locations|reference|audit|inventory|changes|software|issues)(\/|\?|#|$)/.test(h);
+  return h === '' || h === '#' || h === '#/' || /^#\/(equipment|locations|reference|audit|inventory|changes|software|issues|compliance)(\/|\?|#|$)/.test(h);
 }
 export async function route(h, force = false) {
   void force;
@@ -1179,6 +1359,7 @@ export async function route(h, force = false) {
     else if (/^#\/changes/.test(h)) await changesPage(h);
     else if (/^#\/software/.test(h)) await softwarePage(h);
     else if (/^#\/issues/.test(h)) await issuesPage(h);
+    else if (/^#\/compliance/.test(h)) await compliancePage(h);
     else if (/^#\/audit/.test(h)) {
       if (!perm('audit.read') || H.me().province_ids) main('<div class="alert bad">Audit Log รวมดูได้เฉพาะ Central Admin และ Auditor ส่วนกลาง</div>');
       else await auditPage(h);
@@ -1200,12 +1381,19 @@ function renderNav() {
     ['ref', '#/reference', '⚑', 'ข้อมูลอ้างอิง'],
     ['cctv', '#/cctv', '◈', 'ผังอาคาร 3 มิติ'],
     ...(perm('audit.read') && !me.province_ids ? [['audit', '#/audit', '✎', 'Audit Log']] : []),
+    ...(perm('audit.read') && !me.province_ids ? [['comp', '#/compliance', '⛨', 'ควบคุมและตรวจสอบ <span id="navComp" class="cnt" hidden title="ถึงกำหนดทบทวน หรือ Finding เลยกำหนด"></span>']] : []),
   ];
   const later = ['Maintenance', 'Work Order', 'Notification'];
   $('sideNav').innerHTML = items.map(([k, href, ic, t]) => `<a data-nav="${k}" href="${href}"><span class="ic">${ic}</span>${t}</a>`).join('')
     + `<div class="soon">ระยะถัดไป<br>${later.map((x) => `<span>${x}</span>`).join('')}</div>`;
   api('/change-requests?status=PENDING&limit=1').then((r) => { const b = $('navChg'); if (b) { b.textContent = r.meta.pending; b.hidden = !r.meta.pending; } }).catch(() => {});
   api('/software/expiry?limit=1').then((r) => { const b = $('navSw'), n = r.data.expired + r.data.d30; if (b) { b.textContent = n; b.hidden = !n; } }).catch(() => {});
+  if (isCentral()) {
+    api('/health/summary').then((r) => {
+      const n = r.data.checks.filter((c) => ['sec_chain', 'sec_review_due', 'sec_actions_overdue'].includes(c.code)).reduce((a, c) => a + c.count, 0);
+      const b = $('navComp'); if (b) { b.textContent = n; b.hidden = !n; }
+    }).catch(() => {});
+  }
 }
 
 // ------------------------------------------------------------------ คำขอเปลี่ยนแปลงจากหน้างาน (Central Admin อนุมัติ)
@@ -1397,7 +1585,7 @@ function swImport(out = '', dry = true) {
 }
 
 // ------------------------------------------------------------------ ตรวจปัญหาล่วงหน้า (เฉพาะ Central Admin)
-const SEV = { critical: ['วิกฤต', 'bad'], warning: ['เตือน', 'warn'], info: ['ข้อมูลไม่ครบ', 'info'] };
+const SEV = { critical: ['วิกฤต', 'bad'], warning: ['เตือน', 'warn'], info: ['ควรตรวจสอบ', 'info'] };
 let ipTimer;
 /** ตรวจ IP ระหว่างพิมพ์: ใช้อยู่กับเครื่องอื่นหรือใน License ของเครื่องอื่นหรือไม่ */
 function ipCheck(v, equipmentId, box) {
@@ -1431,7 +1619,7 @@ async function issuesPage(h) {
     <div class="kpis">
       <div class="kpi ${r.critical ? 'bad' : 'ok'}"><span class="k">วิกฤต</span><span class="v">${r.critical}</span></div>
       <div class="kpi ${r.warning ? 'warn' : 'ok'}"><span class="k">เตือน</span><span class="v">${r.warning}</span></div>
-      <div class="kpi info"><span class="k">ข้อมูลไม่ครบ</span><span class="v">${r.info}</span></div>
+      <div class="kpi info"><span class="k">ควรตรวจสอบ</span><span class="v">${r.info}</span></div>
     </div>
     <div class="filters"><select id="issProv"><option value="">ทุกจังหวัด</option>${provs.map((p) => `<option value="${p.id}" ${String(p.id) === pid ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></div>
     ${r.checks.map((c) => `<details class="box issue" id="${esc(c.code)}" ${c.count && c.severity !== 'info' ? 'open' : ''}>

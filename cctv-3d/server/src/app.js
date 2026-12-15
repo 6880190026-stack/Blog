@@ -1,14 +1,18 @@
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import multer from 'multer';
+import QRCode from 'qrcode';
 import { config } from './config.js';
 import { q, tx } from './db.js';
 import { store, keys, toNodeStream } from './storage.js';
 import {
   loadUser, requireRole, csrfGuard, canSeeProvince, createSession, destroySession, verifyPassword, hashPassword,
-  checkPasswordPolicy, loginBlocked, loginFailed, loginOk, ROLES, hasPerm,
+  checkPasswordPolicy, loginBlocked, loginFailed, loginOk, ROLES, hasPerm, LOGIN_MAX_FAILS,
+  newTotpSecret, verifyTotp, newRecoveryCodes, recoveryHash, mfaRequired, hashToken,
 } from './auth.js';
+import { archiveSoon } from './audit-archive.js';
 import { createAssetRouter, applyAutomatedStatus } from './assets.js';
 import { createOpsRouter, siteAssetDevices } from './ops.js';
 import { createAgentRouter, isAgent, pingViaAgent, commandViaAgent, processPingResult } from './agent.js';
@@ -111,24 +115,98 @@ export function createApp() {
   });
 
   // ---------------------------------------------------------------- ล็อกอิน
+  const LOCKED = 'ล็อกอินผิดหลายครั้ง กรุณารอ 15 นาที';
+  /** นับครั้งที่ผิดและบันทึก ครบเกณฑ์ = บันทึกการล็อกบัญชีด้วย */
+  const failLogin = async (req, key, username, action, userId = null) => {
+    const n = await loginFailed(key);
+    await q('INSERT INTO audit_log (user_id, username, action, ip) VALUES ($1,$2,$3,$4)', [userId, username.slice(0, 100), action, req.ip || '']);
+    if (n === LOGIN_MAX_FAILS) {
+      await q("INSERT INTO audit_log (user_id, username, action, target, ip) VALUES ($1,$2,'login_locked',$3,$4)",
+        [userId, username.slice(0, 100), `ผิด ${n} ครั้งใน 15 นาที ล็อก 15 นาที`, req.ip || '']);
+    }
+  };
+  const finishLogin = async (req, res, u, detail = {}) => {
+    await loginOk(`${req.ip}|${u.username.toLowerCase()}`);
+    await createSession(res, u.id);
+    await q('UPDATE users SET last_login_at=now() WHERE id=$1', [u.id]);
+    req.user = u;
+    await audit(req, 'login', { detail });
+    archiveSoon();
+    return { id: u.id, username: u.username, display_name: u.display_name, role: u.role };
+  };
+  const issuer = () => (config.mfaIssuer || 'CCTV3D กรมธนารักษ์');
+
   app.post('/api/auth/login', async (req, res) => {
     const username = String(req.body?.username || '').trim();
     const password = String(req.body?.password || '');
     const key = `${req.ip}|${username.toLowerCase()}`;
-    if (loginBlocked(key)) return res.status(429).json({ error: 'ล็อกอินผิดหลายครั้ง กรุณารอ 15 นาที' });
+    if (await loginBlocked(key)) return res.status(429).json({ error: LOCKED });
     const u = (await q('SELECT * FROM users WHERE lower(username)=lower($1) AND NOT disabled', [username])).rows[0];
     if (!u || !(await verifyPassword(password, u.password_hash))) {
-      loginFailed(key);
-      await q("INSERT INTO audit_log (username, action, ip) VALUES ($1,'login_failed',$2)", [username.slice(0, 100), req.ip || '']);
+      await failLogin(req, key, username, 'login_failed', u?.id ?? null);
       return res.status(401).json({ error: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' });
     }
-    loginOk(key);
-    await createSession(res, u.id);
-    req.user = u;
-    await audit(req, 'login');
-    res.json({ id: u.id, username: u.username, display_name: u.display_name, role: u.role });
+    if (!mfaRequired(u)) return res.json(await finishLogin(req, res, u));
+    // ขั้นที่ 2: ใส่รหัส 6 หลักจากแอป Authenticator (ตั้งครั้งแรก = สร้าง secret ให้สแกน)
+    const ticket = crypto.randomBytes(32).toString('base64url');
+    const enroll = !u.mfa_enabled_at;
+    const secret = enroll ? newTotpSecret() : null;
+    await q("INSERT INTO mfa_tickets (token_hash, user_id, secret, expires_at) VALUES ($1,$2,$3, now() + interval '5 minutes')", [hashToken(ticket), u.id, secret]);
+    if (!enroll) return res.json({ mfa: 'verify', ticket });
+    const uri = `otpauth://totp/${encodeURIComponent(`${issuer()}:${u.username}`)}?secret=${secret}&issuer=${encodeURIComponent(issuer())}&algorithm=SHA1&digits=6&period=30`;
+    const qr = await QRCode.toString(uri, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' });
+    res.json({ mfa: 'enroll', ticket, secret, uri, qr: `data:image/svg+xml;base64,${Buffer.from(qr).toString('base64')}` });
   });
-  app.post('/api/auth/logout', async (req, res) => { await destroySession(req, res); res.json({ ok: true }); });
+
+  app.post('/api/auth/mfa', async (req, res) => {
+    const ticket = String(req.body?.ticket || '');
+    const code = String(req.body?.code || '').trim();
+    const t = (await q(`SELECT t.*, u.username FROM mfa_tickets t JOIN users u ON u.id=t.user_id
+      WHERE t.token_hash=$1 AND t.expires_at > now() AND NOT u.disabled`, [hashToken(ticket)])).rows[0];
+    if (!t) return res.status(401).json({ error: 'หมดเวลายืนยันตัวตน กรุณาเข้าสู่ระบบใหม่', restart: true });
+    const key = `${req.ip}|${t.username.toLowerCase()}`;
+    if (await loginBlocked(key) || t.attempts >= 5) {
+      await q('DELETE FROM mfa_tickets WHERE token_hash=$1', [t.token_hash]);
+      return res.status(429).json({ error: LOCKED, restart: true });
+    }
+    const u = (await q('SELECT * FROM users WHERE id=$1', [t.user_id])).rows[0];
+    let how = null, step = null, recovery = null;
+    if (t.secret) {
+      step = verifyTotp(t.secret, code);
+      if (step != null) how = 'enrolled';
+    } else if (/^\d{6}$/.test(code.replace(/\s/g, ''))) {
+      step = verifyTotp(u.mfa_secret, code, u.mfa_last_step);
+      if (step != null) how = 'totp';
+    } else if ((u.mfa_recovery || []).includes(recoveryHash(code))) {
+      how = 'recovery';
+    }
+    if (!how) {
+      await q('UPDATE mfa_tickets SET attempts=attempts+1 WHERE token_hash=$1', [t.token_hash]);
+      await failLogin(req, key, u.username, 'mfa_failed', u.id);
+      return res.status(401).json({ error: 'รหัสยืนยันไม่ถูกต้อง' });
+    }
+    await q('DELETE FROM mfa_tickets WHERE token_hash=$1', [t.token_hash]);
+    req.user = u;
+    if (how === 'enrolled') {
+      const rc = newRecoveryCodes();
+      recovery = rc.codes;
+      await q('UPDATE users SET mfa_secret=$1, mfa_enabled_at=now(), mfa_last_step=$2, mfa_recovery=$3 WHERE id=$4', [t.secret, step, rc.hashes, u.id]);
+      await audit(req, 'mfa_enrolled');
+    } else if (how === 'totp') {
+      await q('UPDATE users SET mfa_last_step=$1 WHERE id=$2', [step, u.id]);
+    } else {
+      await q('UPDATE users SET mfa_recovery=array_remove(mfa_recovery, $1) WHERE id=$2', [recoveryHash(code), u.id]);
+      await audit(req, 'mfa_recovery_used', { detail: { remaining: (u.mfa_recovery || []).length - 1 } });
+    }
+    const out = await finishLogin(req, res, u, { mfa: how });
+    res.json({ ...out, ...(recovery ? { recovery } : {}) });
+  });
+
+  app.post('/api/auth/logout', async (req, res) => {
+    if (req.user) await audit(req, 'logout');
+    await destroySession(req, res);
+    res.json({ ok: true });
+  });
   app.get('/api/auth/me', requireRole('viewer'), (req, res) => res.json({
     ...req.user,
     perms: ['equipment.write', 'equipment.lifecycle', 'equipment.assign', 'equipment.operational', 'refdata.write', 'audit.read', 'inventory.request', 'inventory.manage']
@@ -303,6 +381,7 @@ export function createApp() {
     if (!r) throw httpError(404, 'ไม่พบเวอร์ชันนี้');
     const buf = await writeRegisterXlsx(r.data, { province: site.province_name, siteCode: site.code, siteName: site.name, version: r.version });
     const fname = `device-register-${site.code}-v${r.version}.xlsx`;
+    await audit(req, 'register_exported', { siteId: site.id, target: fname, detail: { version: r.version, cameras: (r.data.cameras || []).length } });
     res.set({
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       'Content-Disposition': `attachment; filename="${fname}"`,
@@ -425,7 +504,9 @@ export function createApp() {
     next();
   };
   app.get('/api/users', requireRole('admin'), superAdmin, async (_req, res) => {
-    res.json((await q('SELECT id, username, display_name, role, province_ids, disabled, created_at FROM users ORDER BY username')).rows);
+    res.json((await q(`SELECT id, username, display_name, role, province_ids, disabled, created_at, last_login_at,
+      mfa_enabled_at IS NOT NULL AS mfa_enabled, coalesce(array_length(mfa_recovery, 1), 0) AS mfa_recovery_left FROM users ORDER BY username`)).rows
+      .map((u) => ({ ...u, mfa_required: config.mfaRoles.includes(u.role) })));
   });
   app.post('/api/users', requireRole('admin'), superAdmin, async (req, res) => {
     const b = req.body || {};
@@ -459,11 +540,15 @@ export function createApp() {
       const bad = checkPasswordPolicy(b.password); if (bad) throw httpError(400, bad);
       vals.push(await hashPassword(b.password)); sets.push(`password_hash=$${vals.length}`);
     }
+    if (b.mfa_reset === true) {
+      if (id === req.user.id) throw httpError(400, 'รีเซ็ต MFA ของตัวเองไม่ได้ ให้ Central Admin อีกคนทำ');
+      sets.push('mfa_secret=NULL', 'mfa_enabled_at=NULL', 'mfa_last_step=NULL', 'mfa_recovery=NULL');
+    }
     if (!sets.length) throw httpError(400, 'ไม่มีอะไรให้แก้');
     vals.push(id);
     const r = await q(`UPDATE users SET ${sets.join(',')} WHERE id=$${vals.length} RETURNING username`, vals);
     if (!r.rowCount) throw httpError(404, 'ไม่พบผู้ใช้');
-    if (b.disabled || b.password !== undefined) await q('DELETE FROM sessions WHERE user_id=$1', [id]);
+    if (b.disabled || b.password !== undefined || b.mfa_reset === true) await q('DELETE FROM sessions WHERE user_id=$1', [id]);
     await audit(req, 'user_updated', { target: r.rows[0].username, detail: { ...b, password: b.password ? '***' : undefined } });
     res.json({ ok: true });
   });
