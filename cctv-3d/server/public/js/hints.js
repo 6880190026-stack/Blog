@@ -60,9 +60,15 @@ function arm(el, delay) {
   }, delay);
 }
 const target = (n) => (n instanceof Element ? n.closest('[title]:not(svg *):not(title),[data-hint]') : null);
-document.addEventListener('mouseover', (e) => arm(target(e.target), 280));
+// จอสัมผัส: ไม่แสดงป้ายตอนแตะ (บังปุ่มอื่น) · คีย์บอร์ด: แสดงเมื่อโฟกัสด้วย Tab เท่านั้น
+const touchOnly = window.matchMedia && window.matchMedia('(hover: none)').matches;
+document.addEventListener('mouseover', (e) => { if (!touchOnly) arm(target(e.target), 280); });
 document.addEventListener('mouseout', (e) => { if (cur && !cur.contains(e.relatedTarget)) hide(); });
-document.addEventListener('focusin', (e) => arm(target(e.target), 120));
+document.addEventListener('focusin', (e) => {
+  let kb = true;
+  try { kb = e.target.matches(':focus-visible'); } catch { /* เบราว์เซอร์เก่า */ }
+  if (kb) arm(target(e.target), 120);
+});
 document.addEventListener('focusout', hide);
 document.addEventListener('pointerdown', hide, true);
 document.addEventListener('scroll', hide, true);

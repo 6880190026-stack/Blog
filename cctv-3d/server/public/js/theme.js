@@ -39,24 +39,44 @@
     hidden: function () { return !ipShown; },
     toggle: function () { ipShown = !ipShown; write(IPK, ipShown ? 'show' : 'hide'); applyIp(); window.dispatchEvent(new CustomEvent('ipchange')); },
   };
-  function bar() {
+  // ปุ่ม "Aa" เปิดเมนูการแสดงผล (ธีม / ขนาดตัวอักษร) แทนปุ่มไอคอน 5 ปุ่มที่เดาความหมายยาก
+  // ปุ่ม IP แยกไว้ เพราะเป็นสถานะที่ต้องเห็นตลอด (ซ่อน/แสดง IP address)
+  function bar(withIp) {
     var el = document.createElement('span');
     el.className = 'themebar';
-    el.setAttribute('role', 'group');
-    el.setAttribute('aria-label', 'การแสดงผล');
-    el.innerHTML = '<button type="button" data-theme-set="light" title="โหมดสว่าง" aria-label="โหมดสว่าง">☀</button>'
-      + '<button type="button" data-theme-set="dark" title="โหมดมืด" aria-label="โหมดมืด">☾</button>'
-      + '<button type="button" data-fs-set="m" title="ตัวอักษรปกติ">ก</button>'
-      + '<button type="button" data-fs-set="l" title="ตัวอักษรใหญ่">ก+</button>'
-      + '<button type="button" data-fs-set="xl" title="ตัวอักษรใหญ่มาก">ก++</button>'
-      + '<button type="button" data-ip-toggle class="iptoggle" aria-label="แสดง/ซ่อน IP address">IP</button>';
+    el.innerHTML = '<button type="button" class="dispbtn" aria-haspopup="true" aria-expanded="false" title="ปรับการแสดงผล: โหมดสว่าง/มืด และขนาดตัวอักษร">Aa</button>'
+      + '<div class="disppop" role="group" aria-label="การแสดงผล" hidden>'
+      + '<div class="dp-h">การแสดงผล</div>'
+      + '<div class="dp-row"><span class="dp-l">ธีม</span><button type="button" data-theme-set="light">☀ สว่าง</button><button type="button" data-theme-set="dark">☾ มืด</button></div>'
+      + '<div class="dp-row"><span class="dp-l">ตัวอักษร</span><button type="button" data-fs-set="m">ปกติ</button><button type="button" data-fs-set="l">ใหญ่</button><button type="button" data-fs-set="xl">ใหญ่มาก</button></div>'
+      + '<div class="dp-n">จำค่าไว้ในเบราว์เซอร์นี้</div></div>'
+      + (withIp ? '<button type="button" data-ip-toggle class="iptoggle" aria-label="แสดง/ซ่อน IP address">IP</button>' : '');
     return el;
   }
+  function closePops(except) {
+    document.querySelectorAll('.disppop').forEach(function (p) {
+      if (p === except) return;
+      p.hidden = true;
+      var b = p.parentNode.querySelector('.dispbtn');
+      if (b) b.setAttribute('aria-expanded', 'false');
+    });
+  }
   document.addEventListener('DOMContentLoaded', function () {
-    document.querySelectorAll('.topbar .actions').forEach(function (a) { a.insertBefore(bar(), a.firstChild); });
+    document.querySelectorAll('.topbar .actions').forEach(function (a) { a.insertBefore(bar(true), a.firstChild); });
     var card = document.querySelector('.login-card');
-    if (card) card.insertBefore(bar(), card.firstChild);
+    if (card) card.insertBefore(bar(false), card.firstChild);
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closePops(); });
     document.addEventListener('click', function (e) {
+      var d = e.target.closest && e.target.closest('.dispbtn');
+      if (d) {
+        var pop = d.parentNode.querySelector('.disppop');
+        var open = pop.hidden;
+        closePops(pop);
+        pop.hidden = !open;
+        d.setAttribute('aria-expanded', String(open));
+        return;
+      }
+      if (!(e.target.closest && e.target.closest('.disppop'))) closePops();
       if (e.target.closest && e.target.closest('[data-ip-toggle]')) { window.appIp.toggle(); return; }
       var t = e.target.closest && e.target.closest('[data-theme-set],[data-fs-set]');
       if (!t) return;

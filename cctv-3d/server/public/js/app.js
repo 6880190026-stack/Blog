@@ -1800,7 +1800,7 @@ async function showPicker(provinceId) {
         <span class="meta">${esc(s.province_name)} · กล้อง ${s.camera_count} ตัว</span>
         <span class="meta">${s.gateway_configured ? '● Gateway' : '○ โหมดจำลอง'}</span>
       </button>
-      ${canDel ? `<button type="button" class="card-del danger" data-del="${s.id}" title="ลบไซต์ ${esc(s.code)} ถาวร" aria-label="ลบไซต์ ${esc(s.code)} ถาวร">🗑 ลบ</button>` : ''}
+      ${canDel ? `<button type="button" class="card-del danger" data-del="${s.id}" title="ลบไซต์ ${esc(s.code)} ถาวร" aria-label="ลบไซต์ ${esc(s.code)} ถาวร">🗑</button>` : ''}
     </div>`).join('')
     : `<div class="empty">ยังไม่มีไซต์${prov ? `ใน${esc(prov.name)}` : ''}${can('admin') ? ' — กด "+ เพิ่มไซต์" เพื่อเริ่ม' : ''}</div>`;
   $('siteCards').querySelectorAll('[data-site]').forEach((b) => { b.onclick = () => { location.hash = `#/site/${b.dataset.site}`; }; });

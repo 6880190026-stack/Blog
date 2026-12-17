@@ -116,7 +116,7 @@ async function dashboard() {
     api('/inventory/summary').then((r) => r.data).catch(() => null), api('/software/expiry?limit=10').then((r) => r.data).catch(() => null),
     isCentral() ? api('/health/summary').then((r) => r.data).catch(() => null) : null]);
   const k = d.kpi;
-  const card = (label, v, href, cls = '') => `<a class="kpi ${cls}" href="${href}"><span class="k">${label}</span><span class="v">${v ?? '–'}</span></a>`;
+  const card = (label, v, href, cls = '') => `<a class="kpi ${cls}" href="${href}"><span class="k">${label}</span><span class="v">${typeof v === 'number' ? v.toLocaleString('th-TH') : v ?? '–'}</span></a>`;
   const bars = (obj, labels, order) => {
     const keys = (order || Object.keys(obj)).filter((x) => obj[x]);
     const max = Math.max(1, ...keys.map((x) => obj[x]));
@@ -130,11 +130,11 @@ async function dashboard() {
       ${card('ติดตั้งใช้งาน', k.deployed, '#/equipment?lifecycleStatus=DEPLOYED', 'ok')}
       ${card('อยู่ระหว่างซ่อมบำรุง', k.inMaintenance, '#/equipment?lifecycleStatus=IN_MAINTENANCE', 'info')}
       ${card('ประกันหมดใน 90 วัน', k.warrantyExpiring90d, '#/equipment?warrantyExpiringDays=90', 'warn')}
-      ${card('Offline / Alert', k.offlineAlert, '#/equipment?alert=true', 'bad')}
+      ${card('ออฟไลน์ / แจ้งเตือน', k.offlineAlert, '#/equipment?alert=true', 'bad')}
     </div>
     <div class="kpis small">
-      <div class="kpi"><span class="k">Monitoring Coverage</span><span class="v">${k.monitoringCoverage === null ? '–' : `${k.monitoringCoverage}%`}</span></div>
-      <div class="kpi"><span class="k">Data Completeness</span><span class="v">${k.dataCompleteness === null ? '–' : `${k.dataCompleteness}%`}</span></div>
+      <div class="kpi" title="สัดส่วนอุปกรณ์ที่ระบบตรวจสถานะออนไลน์ได้ (มี IP และอยู่ในไซต์ที่มี Gateway)"><span class="k">ตรวจสถานะได้</span><span class="v">${k.monitoringCoverage === null ? '–' : `${k.monitoringCoverage}%`}</span></div>
+      <div class="kpi" title="สัดส่วนครุภัณฑ์ที่กรอกข้อมูลสำคัญครบ (ประเภท สถานที่ เจ้าของ Serial ฯลฯ)"><span class="k">ข้อมูลครบถ้วน</span><span class="v">${k.dataCompleteness === null ? '–' : `${k.dataCompleteness}%`}</span></div>
       <div class="kpi"><span class="k">ประกันหมดแล้ว (ยังใช้งาน)</span><span class="v">${k.warrantyExpired}</span></div>
       ${inv ? `<a class="kpi ${inv.pendingApproval ? 'warn' : ''}" href="#/inventory/docs?status=SUBMITTED"><span class="k">ใบเบิกรออนุมัติ</span><span class="v">${inv.pendingApproval}</span></a>
       <a class="kpi ${inv.lowStock ? 'bad' : ''}" href="#/inventory?lowStock=true"><span class="k">อะไหล่ใกล้หมด</span><span class="v">${inv.lowStock}</span></a>
@@ -170,7 +170,7 @@ async function dashboard() {
     <section class="box"><h2>การเปลี่ยนสถานะล่าสุด</h2>
       ${d.recentChanges.length ? `<div class="tblwrap"><table class="grid"><tr><th>เวลา</th><th>อุปกรณ์</th><th>มิติ</th><th>สถานะ</th><th>โดย</th><th>เหตุผล</th></tr>
       ${d.recentChanges.map((r) => `<tr><td>${fmtDT(r.changedAt)}</td><td><a href="#/equipment/${r.equipmentId}">${esc(r.assetTag)}</a> <span class="note">${esc(r.equipmentName)}</span></td>
-        <td>${r.domain === 'LIFECYCLE' ? 'Life cycle' : 'Operational'}</td>
+        <td>${r.domain === 'LIFECYCLE' ? 'Life cycle' : 'สถานะทำงาน'}</td>
         <td>${r.oldStatus ? `${badge(r.domain === 'LIFECYCLE' ? 'lc' : 'op', r.oldStatus)} → ` : ''}${badge(r.domain === 'LIFECYCLE' ? 'lc' : 'op', r.newStatus)}</td>
         <td>${esc(r.changedBy || (r.source === 'AUTOMATED' ? 'อัตโนมัติ' : '–'))}</td><td class="note">${esc(r.reason)}</td></tr>`).join('')}</table></div>`
     : '<div class="empty">ยังไม่มีอุปกรณ์ในทะเบียน</div>'}
@@ -193,7 +193,7 @@ async function equipmentList(h) {
     const next = cur && !sort.startsWith('-') ? `-${key}` : key;
     return `<th><a href="#" data-sort="${next}">${label}${cur ? (sort.startsWith('-') ? ' ▼' : ' ▲') : ''}</a></th>`;
   };
-  const special = [qs.get('warrantyExpiringDays') && `ประกันหมดใน ${esc(qs.get('warrantyExpiringDays'))} วัน`, qs.get('alert') === 'true' && 'Offline / Alert']
+  const special = [qs.get('warrantyExpiringDays') && `ประกันหมดใน ${esc(qs.get('warrantyExpiringDays'))} วัน`, qs.get('alert') === 'true' && 'ออฟไลน์ / แจ้งเตือน']
     .filter(Boolean);
   main(`
     <div class="page-h"><h1>ทะเบียนครุภัณฑ์</h1>
@@ -203,22 +203,23 @@ async function equipmentList(h) {
         <a class="btnlink" href="api/v1/equipment/template" download title="แบบฟอร์มเปล่าพร้อมวิธีใช้ ตัวอย่าง และรายชื่ออาคาร/ประเภท/หน่วยงาน">แบบฟอร์ม Excel</a>
         ${perm('equipment.write') ? '<button id="eqPlanPdf" class="primary">นำเข้าผัง PDF</button><button id="eqImport">IMPORT EXCEL</button><a class="btnlink primary" href="#/equipment/new">+ ลงทะเบียนครุภัณฑ์</a>' : ''}
       </div></div>
-    <form id="eqFilter" class="filters">
-      <input type="search" name="q" placeholder="ค้นหา Asset Tag / Serial / ชื่อ / IP / MAC" value="${esc(qs.get('q') || '')}">
+    <form id="eqFilter" class="filters collapsible">
+      <input type="search" class="keep" name="q" placeholder="ค้นหา Asset Tag / Serial / ชื่อ / IP / MAC" value="${esc(qs.get('q') || '')}">
       <select name="equipmentType">${refOptions(ref.types, 'typeCode', (t) => `${t.typeCode} · ${t.typeName}`, qs.get('equipmentType'), 'ทุกประเภท')}</select>
       <select name="provinceId" id="fProv"></select><select name="buildingId" id="fBld"></select><select name="zoneId" id="fZone"></select>
       ${qs.get('locationId') && !qs.get('buildingId') && !qs.get('zoneId') ? `<input type="hidden" name="locationId" id="fLoc" value="${esc(qs.get('locationId'))}">` : ''}
       <select name="lifecycleStatus">${opt(st.meta.lifecycle, qs.get('lifecycleStatus'), LC_TH, 'ทุก Life cycle')}</select>
-      <select name="operationalStatus">${opt(st.meta.operational, qs.get('operationalStatus'), OP_TH, 'ทุก Operational')}</select>
+      <select name="operationalStatus">${opt(st.meta.operational, qs.get('operationalStatus'), OP_TH, 'ทุกสถานะการทำงาน')}</select>
       <select name="criticality">${opt(st.meta.criticality, qs.get('criticality'), CR_TH, 'ทุกระดับความสำคัญ')}</select>
       <select name="ownerOrgUnitId">${refOptions(ref.orgs, 'orgUnitId', (o) => `${o.orgUnitCode} · ${o.orgUnitName}`, qs.get('ownerOrgUnitId'), 'ทุกหน่วยงาน')}</select>
       <label class="toggle"><input type="checkbox" name="includeDisposed" value="true" ${qs.get('includeDisposed') === 'true' ? 'checked' : ''}> รวมที่จำหน่ายแล้ว</label>
-      <button class="primary" type="submit">ค้นหา</button><a class="btnlink" href="#/equipment">ล้าง</a>
+      <button type="button" class="keep morebtn" id="eqMore" aria-expanded="false">ตัวกรอง${['equipmentType', 'provinceId', 'buildingId', 'zoneId', 'lifecycleStatus', 'operationalStatus', 'criticality', 'ownerOrgUnitId', 'includeDisposed'].filter((k) => qs.get(k)).length ? ` (${['equipmentType', 'provinceId', 'buildingId', 'zoneId', 'lifecycleStatus', 'operationalStatus', 'criticality', 'ownerOrgUnitId', 'includeDisposed'].filter((k) => qs.get(k)).length})` : ''} ▾</button>
+      <button class="primary keep" type="submit">ค้นหา</button><a class="btnlink keep" href="#/equipment">ล้าง</a>
     </form>
     ${special.length ? `<div class="alert warn">ตัวกรองพิเศษ: ${special.join(' · ')}</div>` : ''}
     <div class="note">พบ ${pg.total.toLocaleString('th-TH')} รายการ</div>
     ${res.data.length ? `<div class="tblwrap"><table class="grid eq"><tr>${th('assetTag', 'Asset Tag')}${th('equipmentName', 'ชื่ออุปกรณ์')}${th('type', 'ประเภท')}${th('location', 'อาคาร / จังหวัด')}<th>โซน</th>
-      ${th('lifecycleStatus', 'Life cycle')}${th('operationalStatus', 'Operational')}${th('criticality', 'ความสำคัญ')}<th>เจ้าของ</th>${th('updatedAt', 'อัปเดต')}</tr>
+      ${th('lifecycleStatus', 'Life cycle')}${th('operationalStatus', 'สถานะทำงาน')}${th('criticality', 'ความสำคัญ')}<th>เจ้าของ</th>${th('updatedAt', 'อัปเดต')}</tr>
       ${res.data.map((e) => `<tr data-go="${e.equipmentId}"><td class="mono"><a href="#/equipment/${e.equipmentId}">${esc(e.assetTag)}</a></td>
         <td>${esc(e.equipmentName)}${e.primaryIp ? `<div class="note mono">${ipv(e.primaryIp)}</div>` : ''}</td><td>${esc(e.typeCode)}</td>
         <td>${e.buildingName ? `<span class="mono">${esc(e.buildingCode || '')}</span> ${esc(e.buildingName)}<div class="note">${esc(e.provinceName || '')}</div>` : esc(e.locationName || '–')}</td>
@@ -231,6 +232,10 @@ async function equipmentList(h) {
     const n = new URLSearchParams(qs);
     for (const [k, v] of Object.entries(patch)) { if (v) n.set(k, v); else n.delete(k); }
     location.hash = `#/equipment${n.toString() ? `?${n}` : ''}`;
+  };
+  $('eqMore').onclick = () => {
+    const open = $('eqFilter').classList.toggle('open');
+    $('eqMore').setAttribute('aria-expanded', String(open));
   };
   $('eqFilter').onsubmit = (ev) => {
     ev.preventDefault();
@@ -441,7 +446,7 @@ async function equipmentDetail(id, h) {
       ['วันที่ซื้อ', fmtD(e.purchaseDate)], ['ราคาซื้อ', money(e.purchaseCost, e.currencyCode)],
       ['วันสิ้นสุดประกัน', `${fmtD(e.warrantyEndDate)}${e.warrantyEndDate && e.warrantyEndDate < new Date().toISOString().slice(0, 10) ? ' <span class="badge cr-CRITICAL">หมดประกัน</span>' : ''}`]])}
       <h2>สถานะ</h2>${kv([['Life cycle', badge('lc', e.lifecycleStatus)],
-      ['Operational', `${badge('op', e.operationalStatus)} <span class="note">${e.operationalSource === 'AUTOMATED' ? 'อัตโนมัติ' : 'บันทึกด้วยตนเอง'} · ${fmtDT(e.operationalAt)}</span>`],
+      ['สถานะทำงาน', `${badge('op', e.operationalStatus)} <span class="note">${e.operationalSource === 'AUTOMATED' ? 'อัตโนมัติ' : 'บันทึกด้วยตนเอง'} · ${fmtDT(e.operationalAt)}</span>`],
       ['สร้างโดย', `${esc(e.createdBy)} · ${fmtDT(e.createdAt)}`], ['แก้ไขล่าสุด', `${esc(e.updatedBy)} · ${fmtDT(e.updatedAt)}`]])}</section></div>`;
   } else if (tab === 'identifiers') {
     T.innerHTML = `<section class="box">${e.identifiers.length ? `<table class="grid"><tr><th>ประเภท</th><th>ค่า</th><th>ค่าหลัก</th><th></th></tr>
@@ -485,7 +490,7 @@ async function equipmentDetail(id, h) {
   } else if (tab === 'history') {
     const hist = (await api(`/equipment/${e.equipmentId}/history?pageSize=200`)).data;
     T.innerHTML = `<section class="box"><div class="tblwrap"><table class="grid"><tr><th>มีผลเมื่อ</th><th>มิติ</th><th>จาก</th><th>เป็น</th><th>ที่มา</th><th>โดย</th><th>เหตุผล</th></tr>
-      ${hist.map((x) => { const k = x.domain === 'LIFECYCLE' ? 'lc' : 'op'; return `<tr><td>${fmtDT(x.effectiveAt)}</td><td>${x.domain === 'LIFECYCLE' ? 'Life cycle' : 'Operational'}</td>
+      ${hist.map((x) => { const k = x.domain === 'LIFECYCLE' ? 'lc' : 'op'; return `<tr><td>${fmtDT(x.effectiveAt)}</td><td>${x.domain === 'LIFECYCLE' ? 'Life cycle' : 'สถานะทำงาน'}</td>
         <td>${x.oldStatus ? badge(k, x.oldStatus) : '–'}</td><td>${badge(k, x.newStatus)}</td><td>${x.source === 'AUTOMATED' ? 'อัตโนมัติ' : 'ผู้ใช้'}</td>
         <td>${esc(x.changedBy)}</td><td class="note">${esc(x.reason)}</td></tr>`; }).join('')}</table></div></section>`;
   } else if (tab === 'software') {
@@ -832,12 +837,23 @@ function refDialog(tab, ref, item, err = '', keep = null) {
 }
 
 // ------------------------------------------------------------------ Audit Log (อ่านอย่างเดียว)
+const ENTITY_TH = { Equipment: 'ครุภัณฑ์', EquipmentIdentifier: 'IP / MAC / Hostname', EquipmentType: 'ประเภทอุปกรณ์', Manufacturer: 'ผู้ผลิต',
+  OrgUnit: 'หน่วยงาน', Location: 'สถานที่', SoftwareLicense: 'ซอฟต์แวร์ / License', ChangeRequest: 'คำขอเปลี่ยนแปลง', Requisition: 'เอกสารเบิก-ยืม-คืน',
+  InventoryItem: 'อุปกรณ์ในคลัง', AuditAction: 'Finding', Review: 'ผลการทบทวน', Users: 'ผู้ใช้', AuditLog: 'Audit Log', HealthIssues: 'ผลตรวจปัญหาล่วงหน้า' };
+const FIELD_TH = { asset_tag: 'Asset Tag', equipment_name: 'ชื่ออุปกรณ์', lifecycle_status: 'Life cycle', operational_status: 'สถานะทำงาน', criticality: 'ความสำคัญ',
+  location_id: 'สถานที่', owner_org_unit_id: 'หน่วยงานเจ้าของ', serial_number: 'Serial', model: 'รุ่น', description: 'รายละเอียด', warranty_end_date: 'สิ้นสุดประกัน',
+  purchase_date: 'วันที่ซื้อ', purchase_cost: 'ราคาซื้อ', pos_floor: 'ชั้น', pos_x: 'ตำแหน่ง X', pos_y: 'ตำแหน่ง Y', identifier_type: 'ชนิด', identifier_value: 'ค่า',
+  status: 'สถานะ', note: 'หมายเหตุ', findings: 'สิ่งที่พบ', reason: 'เหตุผล', equipment_id: 'ครุภัณฑ์', license_account: 'บัญชี License', ip_address: 'IP',
+  expires_on: 'หมดอายุ', installed_on: 'วันที่ติดตั้ง', due_date: 'กำหนดเสร็จ', evidence: 'หลักฐาน', retest_result: 'ผลทดสอบซ้ำ', retest_date: 'วันทดสอบซ้ำ' };
+const valTxt = (v) => (v === null || v === undefined || v === '' ? '–' : typeof v === 'object' ? JSON.stringify(v) : String(v));
 function auditTable(rows) {
   if (!rows.length) return '<div class="note">ไม่มีรายการ</div>';
-  const show = (o) => (o && Object.keys(o).length ? `<pre>${escIp(JSON.stringify(o, null, 1).slice(0, 1500))}</pre>` : '');
+  // ก่อน/หลัง แสดงเป็นรายการ "ชื่อฟิลด์: ค่า" อ่านง่ายกว่า JSON
+  const show = (o) => (o && Object.keys(o).length ? `<dl class="kv">${Object.entries(o).slice(0, 30).map(([k, v]) =>
+    `<dt>${esc(FIELD_TH[k] || k)}</dt><dd>${escIp(valTxt(v).slice(0, 300))}</dd>`).join('')}</dl>` : '');
   return `<div class="tblwrap"><table class="grid audit"><tr><th>เวลา</th><th>ผู้กระทำ</th><th>การกระทำ</th><th>รายการ</th><th>ก่อน</th><th>หลัง</th></tr>
     ${rows.map((a) => `<tr><td>${fmtDT(a.occurredAt)}</td><td>${esc(a.actor)}<div class="note">${ipv(a.ip, '')}</div></td>
-      <td>${esc(ACTION_TH[a.action] || a.action)}<div class="note">${esc(a.entityName || '')}</div></td>
+      <td>${esc(ACTION_TH[a.action] || a.action)}<div class="note">${esc(ENTITY_TH[a.entityName] || a.entityName || '')}</div></td>
       <td>${a.entityName === 'Equipment' && a.recordId ? `<a href="#/equipment/${esc(a.recordId)}">${esc(a.target)}</a>` : esc(a.target)}
         ${a.detail?.reason ? `<div class="note">เหตุผล: ${esc(a.detail.reason)}</div>` : ''}</td>
       <td>${show(a.before)}</td><td>${show(a.after)}</td></tr>`).join('')}</table></div>`;
@@ -852,7 +868,7 @@ async function auditPage(h) {
   main(`
     <div class="page-h"><h1>Audit Log</h1></div>
     <form id="auFilter" class="filters">
-      <select name="entity">${opt(['Equipment', 'EquipmentIdentifier', 'EquipmentType', 'Manufacturer', 'OrgUnit', 'Location'], qs.get('entity'), {}, 'ทุก Entity')}</select>
+      <select name="entity">${opt(Object.keys(ENTITY_TH), qs.get('entity'), ENTITY_TH, 'ทุกประเภทข้อมูล')}</select>
       <select name="action">${opt(Object.keys(ACTION_TH), qs.get('action'), ACTION_TH, 'ทุกการกระทำ')}</select>
       <input name="actor" placeholder="ชื่อผู้ใช้" value="${esc(qs.get('actor') || '')}">
       <input type="search" name="q" placeholder="Asset Tag / รหัส" value="${esc(qs.get('q') || '')}">
@@ -1337,7 +1353,16 @@ const UUID_RE = '[0-9a-fA-F-]{36}';
 export function isAssetRoute(h) {
   return h === '' || h === '#' || h === '#/' || /^#\/(equipment|locations|reference|audit|inventory|changes|software|issues|compliance)(\/|\?|#|$)/.test(h);
 }
+// กันหน้าที่โหลดช้าเขียนทับหน้าที่ผู้ใช้กดไปแล้ว (เช่น แดชบอร์ดโหลดเสร็จหลังเปิดทะเบียนครุภัณฑ์)
+// หน้าเก่าโหลดเสร็จทีหลังหน้าล่าสุด = วาดหน้าล่าสุดใหม่อีกครั้ง
+const nav = { gen: 0, done: 0 };
 export async function route(h, force = false) {
+  const g = ++nav.gen;
+  await renderRoute(h, force);
+  if (g === nav.gen) { nav.done = g; return; }
+  if (nav.done === nav.gen && isAssetRoute(location.hash)) { nav.done = 0; await route(location.hash || '#/'); }
+}
+async function renderRoute(h, force = false) {
   void force;
   H.show('assetView');
   await loadMeta();
@@ -1383,9 +1408,7 @@ function renderNav() {
     ...(perm('audit.read') && !me.province_ids ? [['audit', '#/audit', '✎', 'Audit Log']] : []),
     ...(perm('audit.read') && !me.province_ids ? [['comp', '#/compliance', '⛨', 'ควบคุมและตรวจสอบ <span id="navComp" class="cnt" hidden title="ถึงกำหนดทบทวน หรือ Finding เลยกำหนด"></span>']] : []),
   ];
-  const later = ['Maintenance', 'Work Order', 'Notification'];
-  $('sideNav').innerHTML = items.map(([k, href, ic, t]) => `<a data-nav="${k}" href="${href}"><span class="ic">${ic}</span>${t}</a>`).join('')
-    + `<div class="soon">ระยะถัดไป<br>${later.map((x) => `<span>${x}</span>`).join('')}</div>`;
+  $('sideNav').innerHTML = items.map(([k, href, ic, t]) => `<a data-nav="${k}" href="${href}"><span class="ic">${ic}</span>${t}</a>`).join('');
   api('/change-requests?status=PENDING&limit=1').then((r) => { const b = $('navChg'); if (b) { b.textContent = r.meta.pending; b.hidden = !r.meta.pending; } }).catch(() => {});
   api('/software/expiry?limit=1').then((r) => { const b = $('navSw'), n = r.data.expired + r.data.d30; if (b) { b.textContent = n; b.hidden = !n; } }).catch(() => {});
   if (isCentral()) {
@@ -1459,7 +1482,7 @@ function swTable(rows, { eqCols = true } = {}) {
       : x.stickerNo ? '<span class="badge op-WARNING">ยังไม่ผูกเครื่อง</span>' : '–'}${x.matchNote ? `<div class="note warn">${esc(x.matchNote)}</div>` : ''}</td>` : ''}
     ${sens ? `<td class="mono">${ipv(x.ipAddress)}</td><td class="mono">${esc(x.licenseAccount)}</td>
     <td>${esc(x.userName || '–')}<div class="note">${esc(x.userPosition)}${x.phone ? ` · ${esc(x.phone)}` : ''}</div></td>` : ''}
-    <td>${fmtD(x.installedOn)}</td><td>${swExpiry(x.expiresOn)}</td><td><span class="chgst ${x.status === 'INSTALLED' ? 'APPROVED' : x.status === 'ALLOCATED' ? 'PENDING' : 'CANCELLED'}">${SW_TH[x.status]}</span></td>
+    <td class="date">${fmtD(x.installedOn)}</td><td class="date">${swExpiry(x.expiresOn)}</td><td><span class="chgst ${x.status === 'INSTALLED' ? 'APPROVED' : x.status === 'ALLOCATED' ? 'PENDING' : 'CANCELLED'}">${SW_TH[x.status]}</span></td>
     ${canW ? `<td class="acts"><button data-swedit="${esc(x.licenseId)}">แก้ไข</button></td>` : ''}</tr>`).join('')}</table></div>`;
 }
 let swRows = [];
