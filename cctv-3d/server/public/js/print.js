@@ -186,7 +186,7 @@ function fixLightPlan(img) {
 }
 
 function render() {
-  const opts = { cams: $('chkCams').checked, table: $('chkTable').checked, log: $('chkLog').checked, ip: $('chkIp').checked };
+  const opts = { cams: $('chkCams').checked, table: $('chkTable').checked, log: $('chkLog').checked, ip: true };   // พิมพ์ IP ทุกครั้ง (เอกสารใช้ตรวจหน้างาน)
   const sel = $('selFloor').value;
   // ทุกชั้น: ข้ามชั้นที่ไม่มีทั้งผังและอุปกรณ์ (เช่น อาคารศูนย์ราชการที่สำนักงานอยู่เฉพาะชั้น 4)
   const used = (f) => D.site.plans.some((p) => p.floor === f.floor) || D.points.some((p) => p.floor === f.floor)
@@ -196,7 +196,7 @@ function render() {
   $('doc').querySelectorAll('.plan img').forEach(fixLightPlan);
 }
 
-['selFloor', 'chkCams', 'chkTable', 'chkLog', 'chkIp'].forEach((id) => $(id).addEventListener('change', () => D && render()));
+['selFloor', 'chkCams', 'chkTable', 'chkLog'].forEach((id) => $(id).addEventListener('change', () => D && render()));
 $('btnPrint').addEventListener('click', async () => {
   // รอภาพผังโหลดครบก่อนเปิดหน้าต่างพิมพ์
   await Promise.all([...document.images].map((im) => (im.complete ? null : new Promise((r) => { im.onload = im.onerror = r; }))));
