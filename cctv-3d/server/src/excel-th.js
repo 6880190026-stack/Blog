@@ -49,6 +49,8 @@ const norm = (h) => String(h || '').replace(/\*/g, '').replace(/\s+/g, ' ').trim
 const HEAD = new Map([...TH_COLS.map(([h, k]) => [norm(h), k]), ...Object.entries(ALIASES).map(([h, k]) => [norm(h), k])]);
 
 /** ชีตนี้เป็นแบบฟอร์มภาษาไทยหรือไม่ (มีคอลัมน์รหัสอาคารและรหัสครุภัณฑ์) */
+/** คีย์ของหัวคอลัมน์แบบฟอร์มไทย (รวมชื่อเรียกแทน) หรือ null — ใช้ร่วมกับการจับคู่คอลัมน์ด้วย AI */
+export const thHeaderKey = (text) => HEAD.get(norm(text)) || null;
 export function thHeader(ws, cellText) {
   const header = [];
   ws.getRow(1).eachCell({ includeEmpty: true }, (cell, i) => { header[i] = HEAD.get(norm(cellText(cell.value))) || null; });

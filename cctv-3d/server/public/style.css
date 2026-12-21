@@ -671,3 +671,7 @@ table.sw td.date, table.sw th.date { white-space: nowrap; }
   #assetView .topbar .actions > * { flex: 0 0 auto; }
   .cardwrap .card { padding-right: 44px; }
 }
+
+/* ผู้ช่วย AI */
+.airow { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0; }
+#aiAns .cmp-card, #aiSum .cmp-card { margin-top: 10px; }

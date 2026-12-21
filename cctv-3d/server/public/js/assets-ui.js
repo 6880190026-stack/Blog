@@ -8,7 +8,7 @@ const OP_TH = { UNKNOWN: 'ไม่ทราบ', ONLINE: 'ออนไลน์
 const CR_TH = { LOW: 'ต่ำ', MEDIUM: 'ปานกลาง', HIGH: 'สูง', CRITICAL: 'วิกฤต' };
 const CAT_TH = { IT_NETWORK: 'IT & Network', SECURITY: 'Security', POWER: 'Electrical & Power', FACILITY: 'Facility & Building', IOT: 'IoT & Other', OTHER: 'อื่น ๆ' };
 const LT_TH = { SITE: 'ไซต์', BUILDING: 'อาคาร', FLOOR: 'ชั้น', ROOM: 'โซน / ห้อง', OTHER: 'อื่น ๆ' };
-const ACTION_TH = { CREATE: 'สร้าง', UPDATE: 'แก้ไข', DELETE: 'ลบ', STATUS_CHANGE: 'เปลี่ยนสถานะ', TRANSFER: 'โอนย้าย', IMPORT: 'นำเข้า', EXPORT: 'ส่งออก',
+const ACTION_TH = { AI_SUGGEST: 'AI เสนอ', AI_APPLY: 'ยืนยันผลจาก AI', CREATE: 'สร้าง', UPDATE: 'แก้ไข', DELETE: 'ลบ', STATUS_CHANGE: 'เปลี่ยนสถานะ', TRANSFER: 'โอนย้าย', IMPORT: 'นำเข้า', EXPORT: 'ส่งออก',
   login: 'เข้าสู่ระบบ', logout: 'ออกจากระบบ', login_failed: 'รหัสผ่านผิด', mfa_failed: 'รหัส MFA ผิด', login_locked: 'บัญชีถูกล็อก', mfa_enrolled: 'ตั้ง MFA',
   mfa_recovery_used: 'ใช้รหัสสำรอง MFA', password_changed: 'เปลี่ยนรหัสผ่าน', user_created: 'สร้างผู้ใช้', user_updated: 'แก้ไขผู้ใช้',
   register_exported: 'ส่งออกทะเบียนไซต์', REVIEW_LOG: 'ทบทวน Log', REVIEW_ACCESS: 'ทบทวนสิทธิ์', system_started: 'ระบบเริ่มทำงาน (deploy)' };
@@ -839,7 +839,7 @@ function refDialog(tab, ref, item, err = '', keep = null) {
 // ------------------------------------------------------------------ Audit Log (อ่านอย่างเดียว)
 const ENTITY_TH = { Equipment: 'ครุภัณฑ์', EquipmentIdentifier: 'IP / MAC / Hostname', EquipmentType: 'ประเภทอุปกรณ์', Manufacturer: 'ผู้ผลิต',
   OrgUnit: 'หน่วยงาน', Location: 'สถานที่', SoftwareLicense: 'ซอฟต์แวร์ / License', ChangeRequest: 'คำขอเปลี่ยนแปลง', Requisition: 'เอกสารเบิก-ยืม-คืน',
-  InventoryItem: 'อุปกรณ์ในคลัง', AuditAction: 'Finding', Review: 'ผลการทบทวน', Users: 'ผู้ใช้', AuditLog: 'Audit Log', HealthIssues: 'ผลตรวจปัญหาล่วงหน้า' };
+  InventoryItem: 'อุปกรณ์ในคลัง', AuditAction: 'Finding', Review: 'ผลการทบทวน', Users: 'ผู้ใช้', AuditLog: 'Audit Log', HealthIssues: 'ผลตรวจปัญหาล่วงหน้า', AI: 'ผู้ช่วย AI', AiSetting: 'ตั้งค่า AI' };
 const FIELD_TH = { asset_tag: 'Asset Tag', equipment_name: 'ชื่ออุปกรณ์', lifecycle_status: 'Life cycle', operational_status: 'สถานะทำงาน', criticality: 'ความสำคัญ',
   location_id: 'สถานที่', owner_org_unit_id: 'หน่วยงานเจ้าของ', serial_number: 'Serial', model: 'รุ่น', description: 'รายละเอียด', warranty_end_date: 'สิ้นสุดประกัน',
   purchase_date: 'วันที่ซื้อ', purchase_cost: 'ราคาซื้อ', pos_floor: 'ชั้น', pos_x: 'ตำแหน่ง X', pos_y: 'ตำแหน่ง Y', identifier_type: 'ชนิด', identifier_value: 'ค่า',
@@ -1347,11 +1347,170 @@ async function reqDetail(id) {
   }));
 }
 
+// ------------------------------------------------------------------ ผู้ช่วย AI (FR-48) — ผลจาก AI เป็นฉบับร่าง ผู้ใช้ต้องยืนยันเสมอ
+const AI_TABS = [['ask', 'ถาม-ตอบ', 'qa'], ['summary', 'สรุปผู้บริหาร', 'summary'], ['excel', 'จับคู่คอลัมน์ Excel', 'excel_map'], ['plan', 'อ่านผังจากภาพ', 'plan_vision'], ['settings', 'ตั้งค่า', null]];
+async function aiPage(h) {
+  setNav('ai');
+  const s = (await api('/ai/status')).data;
+  const usable = AI_TABS.filter(([, , f]) => (f ? s.features[f].allowed : s.canManage));
+  if (!usable.length) { main('<div class="alert bad">บัญชีนี้ไม่มีฟีเจอร์ AI ที่ใช้ได้</div>'); return; }
+  const tab = usable.some(([k]) => k === parseHashQuery(h).get('tab')) ? parseHashQuery(h).get('tab') : usable[0][0];
+  const head = `<div class="page-h"><h1>ผู้ช่วย AI</h1></div>
+    <p class="note">${s.configured ? `เชื่อมต่อโมเดล <span class="mono">${esc(s.model)}</span> ภายในกรม` : '<b>ยังไม่ได้เชื่อมต่อโมเดล AI</b> (ผู้ดูแลระบบต้องตั้ง AI_BASE_URL และ AI_MODEL)'} ·
+      ระบบตัด IP ชื่อผู้ถือครอง บัญชี License เบอร์โทร และอีเมลออกก่อนส่งให้ AI · ผลจาก AI เป็นฉบับร่าง ต้องตรวจก่อนใช้ทุกครั้ง · ทุกการใช้งานบันทึก Audit</p>
+    <div class="tabs">${usable.map(([k, t]) => `<a class="btnlink ${k === tab ? 'tabon' : ''}" href="#/ai?tab=${k}">${t}</a>`).join('')}</div>`;
+  const f = AI_TABS.find(([k]) => k === tab)[2];
+  if (f && !s.features[f].enabled) {
+    main(`${head}<div class="alert">ฟีเจอร์ "${esc(s.features[f].name)}" ปิดอยู่ ${s.canManage ? 'เปิดได้ที่แท็บ "ตั้งค่า"' : 'ติดต่อ Central Admin'} · งานทุกอย่างยังทำด้วยมือได้ตามปกติ</div>`);
+    return;
+  }
+  if (tab === 'ask') return aiAsk(head);
+  if (tab === 'summary') return aiSummary(head);
+  if (tab === 'excel') return aiExcel(head);
+  if (tab === 'plan') return aiPlan(head);
+  return aiSettings(head, s);
+}
+async function aiPost(path, form) {
+  const res = await fetch(`api/v1${path}`, { method: 'POST', headers: { 'X-Requested-With': 'cctv3d' }, credentials: 'same-origin', body: form });
+  if (res.status === 401) H.onUnauthorized();
+  if (!res.ok) { const j = await res.json().catch(() => null); throw Object.assign(new Error(j?.error?.message || `HTTP ${res.status}`), { status: res.status }); }
+  return res;
+}
+function aiSettings(head, s) {
+  main(`${head}<div class="tblwrap"><table class="grid"><thead><tr><th>ฟีเจอร์</th><th>สถานะ</th><th></th></tr></thead><tbody>
+    ${Object.entries(s.features).map(([k, f]) => `<tr><td>${esc(f.name)}</td><td>${f.enabled ? '<span class="badge op-ONLINE">เปิด</span>' : '<span class="badge">ปิด</span>'}</td>
+      <td><button type="button" data-ai-toggle="${k}" data-on="${f.enabled ? '0' : '1'}">${f.enabled ? 'ปิด' : 'เปิด'}</button></td></tr>`).join('')}
+    </tbody></table></div><p class="note">ปิดแล้วมีผลทันทีทุกคน และบันทึก Audit</p><div id="aiSetErr"></div>`);
+  document.querySelectorAll('[data-ai-toggle]').forEach((b) => b.addEventListener('click', async () => {
+    try { await api(`/ai/settings/${b.dataset.aiToggle}`, { method: 'PATCH', body: { enabled: b.dataset.on === '1' } }); flash('บันทึกแล้ว'); route('#/ai?tab=settings'); } catch (e) { $('aiSetErr').innerHTML = errorBox(e); }
+  }));
+}
+function aiAsk(head) {
+  main(`${head}<form id="aiAskF" class="airow"><input id="aiQ" maxlength="500" placeholder="เช่น จังหวัดกระบี่มีกล้องที่ดับอยู่กี่ตัว / License ที่หมดใน 30 วันมีกี่รายการ" style="flex:1;min-width:240px" required>
+    <button type="submit">ถาม</button></form><div id="aiAns"></div>`);
+  $('aiAskF').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const out = $('aiAns');
+    out.innerHTML = '<div class="note">กำลังค้นข้อมูลและสรุปคำตอบ…</div>';
+    try {
+      const d = (await api('/ai/ask', { method: 'POST', body: { question: $('aiQ').value } })).data;
+      out.innerHTML = `<div class="cmp-card ${d.verified ? 'ok' : 'warn'}"><div style="white-space:pre-wrap">${esc(d.answer)}</div>
+        <div class="note">${d.verified ? '✓ ตัวเลขในคำตอบตรงกับข้อมูลในระบบ' : `⚠ ตัวเลข ${esc((d.unknownNumbers || []).join(', '))} ไม่พบในข้อมูลที่ดึงมา ตรวจจากข้อมูลจริงก่อนใช้`}
+        ${d.toolName ? ` · ข้อมูลจาก: ${esc(d.toolName)}` : ''} · โมเดล ${esc(d.model)}</div>
+        ${d.data ? `<details><summary>ข้อมูลที่ระบบส่งให้ AI (ตัดข้อมูลอ่อนไหวแล้ว)</summary><pre class="mono" style="max-height:300px;overflow:auto">${esc(JSON.stringify(d.data, null, 2))}</pre></details>` : ''}</div>`;
+    } catch (e) { out.innerHTML = errorBox(e); }
+  });
+}
+async function aiSummary(head) {
+  main(`${head}<button id="aiSumB" type="button">สร้างสรุปจากข้อมูลล่าสุด</button><div id="aiSum"></div>`);
+  $('aiSumB').addEventListener('click', async () => {
+    $('aiSum').innerHTML = '<div class="note">กำลังสรุป…</div>';
+    try {
+      const d = (await api('/ai/summary')).data;
+      $('aiSum').innerHTML = `<div class="cmp-card ${d.fallback ? 'warn' : 'ok'}"><div style="white-space:pre-wrap">${esc(d.text)}</div>
+        <div class="note">${d.fallback ? '⚠ ข้อความจาก AI มีตัวเลขที่ไม่ตรงข้อมูล ระบบจึงแสดงสรุปจากแม่แบบแทน' : '✓ ตัวเลขทุกตัวตรงกับข้อมูลในระบบ'} · ${fmtDT(d.at)} · โมเดล ${esc(d.model)}</div>
+        <div class="tblwrap"><table class="grid"><tbody>${d.facts.map((x) => `<tr><td>${esc(x.label)}</td><td style="text-align:right">${Number(x.value).toLocaleString('th-TH')}</td></tr>`).join('')}</tbody></table></div></div>`;
+    } catch (e) { $('aiSum').innerHTML = errorBox(e); }
+  });
+}
+function aiExcel(head) {
+  const central = isCentral();
+  main(`${head}<p class="note">ใช้เมื่อไฟล์ Excel ของจังหวัดตั้งชื่อหัวคอลัมน์ไม่ตรงแบบฟอร์ม ระบบจับคู่ด้วยพจนานุกรมก่อน ส่วนที่ไม่รู้จักให้ AI เสนอ (ส่งเฉพาะชื่อหัวคอลัมน์และรูปแบบค่า ไม่ส่งข้อมูลจริง)
+    แล้วคุณตรวจและแก้การจับคู่ จากนั้นดาวน์โหลดไฟล์ที่จับคู่แล้วไปนำเข้าที่หน้าทะเบียนตามปกติ</p>
+    <form id="aiXF" class="airow"><select id="aiXK"><option value="equipment">ทะเบียนครุภัณฑ์</option>${central ? '<option value="software">ทะเบียนซอฟต์แวร์ / License</option>' : ''}</select>
+    <input type="file" id="aiXFile" accept=".xlsx" required><button type="submit">วิเคราะห์หัวคอลัมน์</button></form><div id="aiXOut"></div>`);
+  let file = null, kind = 'equipment';
+  $('aiXF').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    file = $('aiXFile').files[0]; kind = $('aiXK').value;
+    const fd = new FormData(); fd.append('kind', kind); fd.append('file', file);
+    $('aiXOut').innerHTML = '<div class="note">กำลังวิเคราะห์…</div>';
+    try {
+      const d = (await api('/ai/excel-map', { method: 'POST', form: fd })).data;
+      const opts = (sel) => `<option value="">— ไม่นำเข้า —</option>${d.targets.map((t) => `<option value="${esc(t.key)}" ${t.key === sel ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}`;
+      const src = (c) => (c.password ? '<span class="badge op-OFFLINE">รหัสผ่าน · ล้างทิ้ง</span>' : c.source === 'dictionary' ? '<span class="badge op-ONLINE">พจนานุกรม</span>'
+        : c.source === 'ai' ? `<span class="badge ${c.unsure ? 'op-WARNING' : 'on'}">AI ${Math.round((c.confidence || 0) * 100)}%</span>` : '<span class="badge">ไม่รู้จัก</span>');
+      $('aiXOut').innerHTML = `<p class="note">ชีต "${esc(d.sheet)}" หัวตารางแถวที่ ${d.headerRow}</p>
+        <div class="tblwrap"><table class="grid"><thead><tr><th>คอลัมน์ในไฟล์</th><th>ค่าตัวอย่าง (รูปแบบ)</th><th>ที่มา</th><th>จับคู่กับ</th></tr></thead><tbody>
+        ${d.columns.map((c) => `<tr><td>${esc(c.header)}</td><td class="note">${esc((c.samples || []).join(' · '))}</td><td>${src(c)}</td>
+          <td>${c.password ? '—' : `<select data-col="${c.index}">${opts(c.key)}</select>`}</td></tr>`).join('')}</tbody></table></div>
+        <button id="aiXApply" type="button">ยืนยันการจับคู่และดาวน์โหลดไฟล์</button> <a class="btnlink" href="${kind === 'software' ? '#/software' : '#/equipment'}">ไปหน้านำเข้า ›</a><div id="aiXErr"></div>`;
+      $('aiXApply').addEventListener('click', async () => {
+        const mapping = {};
+        document.querySelectorAll('[data-col]').forEach((s2) => { mapping[s2.dataset.col] = s2.value || null; });
+        const keys = Object.values(mapping).filter(Boolean);
+        if (new Set(keys).size !== keys.length) { $('aiXErr').innerHTML = '<div class="alert bad">มีช่องข้อมูลเดียวกันถูกเลือกซ้ำ</div>'; return; }
+        const fd2 = new FormData(); fd2.append('kind', kind); fd2.append('mapping', JSON.stringify(mapping)); fd2.append('file', file);
+        try {
+          const blob = await (await aiPost('/ai/excel-map/apply', fd2)).blob();
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob); a.download = file.name.replace(/\.xlsx$/i, '') + '-จับคู่แล้ว.xlsx'; a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+          flash('ดาวน์โหลดไฟล์แล้ว นำไปนำเข้าที่หน้าทะเบียนได้เลย');
+        } catch (e) { $('aiXErr').innerHTML = errorBox(e); }
+      });
+    } catch (e) { $('aiXOut').innerHTML = errorBox(e); }
+  });
+}
+function aiPlan(head) {
+  main(`${head}<p class="note">ใช้กับผังที่ไม่ได้มาจาก AutoCAD (สแกน ภาพถ่าย วาดมือ) <b>ตัดเฉพาะส่วนผัง ไม่รวมตารางที่มี IP</b> · AI เสนอจุดฉบับร่าง ลากปรับตำแหน่ง แก้เลขจุด หรือลบได้ แล้วดาวน์โหลดเป็น CSV (x, y เป็นเมตร) ไปกรอกแบบฟอร์มนำเข้า</p>
+    <form id="aiPF" class="airow"><input type="file" id="aiPFile" accept="image/png,image/jpeg" required>
+    <label>ความกว้างผังจริง <input id="aiPW" type="number" min="1" step="0.1" value="40" style="width:80px"> ม.</label>
+    <label>โซน <input id="aiPZ" placeholder="เช่น 1A2" style="width:80px"></label><button type="submit">อ่านผัง</button></form><div id="aiPOut"></div>`);
+  $('aiPF').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const file = $('aiPFile').files[0];
+    const fd = new FormData(); fd.append('image', file);
+    $('aiPOut').innerHTML = '<div class="note">กำลังอ่านผัง (อาจใช้เวลาหลายนาที)…</div>';
+    try {
+      const d = (await api('/ai/plan-points', { method: 'POST', form: fd })).data;
+      let pts = d.points.map((p) => ({ ...p }));
+      const url = URL.createObjectURL(file);
+      $('aiPOut').innerHTML = `<p class="note">พบ ${pts.length} จุด ${d.zones.length} โซน · ลากจุดเพื่อย้าย ดับเบิลคลิกเพื่อแก้เลข · โมเดล ${esc(d.model)}</p>
+        <div id="aiPWrap" style="position:relative;display:inline-block;max-width:100%"><img id="aiPImg" src="${url}" style="max-width:100%;display:block"></div>
+        <div><button id="aiPCsv" type="button">ยืนยันและดาวน์โหลด CSV</button></div><div id="aiPList"></div>`;
+      const wrap = $('aiPWrap');
+      const draw = () => {
+        wrap.querySelectorAll('.aipt').forEach((n) => n.remove());
+        d.zones.forEach((z) => wrap.insertAdjacentHTML('beforeend', `<span class="aipt" style="position:absolute;left:${z.x * 100}%;top:${z.y * 100}%;transform:translate(-50%,-50%);background:#ffe8b0;border:1px solid #c0620a;border-radius:4px;padding:0 4px;font-size:11px;pointer-events:none">${esc(z.label)}</span>`));
+        pts.forEach((p, i) => wrap.insertAdjacentHTML('beforeend', `<span class="aipt" data-i="${i}" title="ลากเพื่อย้าย ดับเบิลคลิกเพื่อแก้" style="position:absolute;left:${p.x * 100}%;top:${p.y * 100}%;transform:translate(-50%,-50%);background:#11505e;color:#fff;border-radius:10px;min-width:18px;padding:0 4px;text-align:center;font-size:11px;cursor:move;touch-action:none">${esc(p.label)}</span>`));
+        $('aiPList').innerHTML = `<div class="tblwrap"><table class="grid"><thead><tr><th>จุด</th><th>x (ม.)</th><th>y (ม.)</th><th></th></tr></thead><tbody>${pts.map((p, i) => {
+          const W = Number($('aiPW').value) || 1, img = $('aiPImg'), H2 = W * (img.naturalHeight / img.naturalWidth || 1);
+          return `<tr><td>${esc(p.label)}</td><td style="text-align:right">${(p.x * W).toFixed(2)}</td><td style="text-align:right">${(p.y * H2).toFixed(2)}</td><td><button type="button" data-del="${i}">ลบ</button></td></tr>`;
+        }).join('')}</tbody></table></div>`;
+        $('aiPList').querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', () => { pts.splice(Number(b.dataset.del), 1); draw(); }));
+      };
+      $('aiPImg').addEventListener('load', draw);
+      $('aiPW').addEventListener('input', draw);
+      wrap.addEventListener('pointerdown', (e) => {
+        const el = e.target.closest('[data-i]'); if (!el) return;
+        e.preventDefault();
+        const i = Number(el.dataset.i), r = wrap.getBoundingClientRect();
+        const move = (m) => { pts[i].x = Math.max(0, Math.min(1, (m.clientX - r.left) / r.width)); pts[i].y = Math.max(0, Math.min(1, (m.clientY - r.top) / r.height)); el.style.left = `${pts[i].x * 100}%`; el.style.top = `${pts[i].y * 100}%`; };
+        const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); draw(); };
+        window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+      });
+      wrap.addEventListener('dblclick', (e) => {
+        const el = e.target.closest('[data-i]'); if (!el) return;
+        const v = prompt('เลขจุด', pts[Number(el.dataset.i)].label);
+        if (v !== null && v.trim()) { pts[Number(el.dataset.i)].label = v.trim().slice(0, 20); draw(); }
+      });
+      $('aiPCsv').addEventListener('click', () => {
+        const W = Number($('aiPW').value) || 1, img = $('aiPImg'), H2 = W * (img.naturalHeight / img.naturalWidth || 1), zone = $('aiPZ').value.trim();
+        const rows = [['โซน', 'จุด', 'x (ม.)', 'y (ม.)'], ...pts.map((p) => [zone, p.label, (p.x * W).toFixed(2), (p.y * H2).toFixed(2)])];
+        const blob = new Blob(['\ufeff' + rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\r\n')], { type: 'text/csv' });
+        const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'จุดจากผัง.csv'; a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      });
+    } catch (e) { $('aiPOut').innerHTML = errorBox(e); }
+  });
+}
+
 // ------------------------------------------------------------------ เส้นทาง
 const UUID_RE = '[0-9a-fA-F-]{36}';
 /** คืน true ถ้าเป็นเส้นทางของโมดูลสินทรัพย์ */
 export function isAssetRoute(h) {
-  return h === '' || h === '#' || h === '#/' || /^#\/(equipment|locations|reference|audit|inventory|changes|software|issues|compliance)(\/|\?|#|$)/.test(h);
+  return h === '' || h === '#' || h === '#/' || /^#\/(equipment|locations|reference|audit|inventory|changes|software|issues|compliance|ai)(\/|\?|#|$)/.test(h);
 }
 // กันหน้าที่โหลดช้าเขียนทับหน้าที่ผู้ใช้กดไปแล้ว (เช่น แดชบอร์ดโหลดเสร็จหลังเปิดทะเบียนครุภัณฑ์)
 // หน้าเก่าโหลดเสร็จทีหลังหน้าล่าสุด = วาดหน้าล่าสุดใหม่อีกครั้ง
@@ -1385,6 +1544,7 @@ async function renderRoute(h, force = false) {
     else if (/^#\/software/.test(h)) await softwarePage(h);
     else if (/^#\/issues/.test(h)) await issuesPage(h);
     else if (/^#\/compliance/.test(h)) await compliancePage(h);
+    else if (/^#\/ai(\?|$)/.test(h)) await aiPage(h);
     else if (/^#\/audit/.test(h)) {
       if (!perm('audit.read') || H.me().province_ids) main('<div class="alert bad">Audit Log รวมดูได้เฉพาะ Central Admin และ Auditor ส่วนกลาง</div>');
       else await auditPage(h);
@@ -1406,9 +1566,15 @@ function renderNav() {
     ['ref', '#/reference', '⚑', 'ข้อมูลอ้างอิง'],
     ['cctv', '#/cctv', '◈', 'ผังอาคาร 3 มิติ'],
     ...(perm('audit.read') && !me.province_ids ? [['audit', '#/audit', '✎', 'Audit Log']] : []),
+    ['ai', '#/ai', '✦', 'ผู้ช่วย AI'],
     ...(perm('audit.read') && !me.province_ids ? [['comp', '#/compliance', '⛨', 'ควบคุมและตรวจสอบ <span id="navComp" class="cnt" hidden title="ถึงกำหนดทบทวน หรือ Finding เลยกำหนด"></span>']] : []),
   ];
   $('sideNav').innerHTML = items.map(([k, href, ic, t]) => `<a data-nav="${k}" href="${href}"><span class="ic">${ic}</span>${t}</a>`).join('');
+  const aiLink = document.querySelector('#sideNav [data-nav="ai"]');
+  if (aiLink) {
+    aiLink.hidden = true;
+    api('/ai/status').then((r) => { aiLink.hidden = !(r.data.canManage || Object.values(r.data.features).some((f) => f.enabled && f.allowed)); }).catch(() => {});
+  }
   api('/change-requests?status=PENDING&limit=1').then((r) => { const b = $('navChg'); if (b) { b.textContent = r.meta.pending; b.hidden = !r.meta.pending; } }).catch(() => {});
   api('/software/expiry?limit=1').then((r) => { const b = $('navSw'), n = r.data.expired + r.data.d30; if (b) { b.textContent = n; b.hidden = !n; } }).catch(() => {});
   if (isCentral()) {

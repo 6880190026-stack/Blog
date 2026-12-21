@@ -46,6 +46,17 @@ const HEADERS = [
   ['status', /^สถานะ$/],
   ['note', /^หมายเหตุ$/],
 ];
+/** คีย์ของหัวคอลัมน์ทะเบียนซอฟต์แวร์ หรือ null (ตัดวงเล็บท้ายแบบเดียวกับตอนนำเข้า) */
+export const swHeaderKey = (text) => {
+  const t = String(text ?? '').replace(/\s+/g, ' ').trim().replace(/\s*\(.*\)\s*$/, '');
+  return HEADERS.find(([, re]) => re.test(t))?.[0] || null;
+};
+/** หัวคอลัมน์มาตรฐานของแต่ละคีย์ (ผ่าน regex ของ HEADERS) สำหรับเขียนไฟล์ที่จับคู่แล้ว */
+export const SW_LABELS = {
+  sticker: 'Sticker No.', assetTag: 'เลขครุภัณฑ์ในระบบ', area: 'พื้นที่', siteCode: 'รหัสอาคาร', province: 'จังหวัด', org: 'หน่วยงาน',
+  address: 'ที่อยู่', category: 'ประเภทรายการ', vendor: 'ยี่ห้อ', product: 'ชื่อซอฟต์แวร์', ip: 'IP Address', account: 'E-Mail',
+  user: 'ผู้ใช้งาน', position: 'ตำแหน่ง', installedOn: 'วันที่ติดตั้ง', expiresOn: 'วันที่สิ้นสุด', phone: 'โทรศัพท์', status: 'สถานะ', note: 'หมายเหตุ',
+};
 const TH_MONTHS = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
 const TH_MON_SHORT = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
 const STATUS_BY_TEXT = Object.fromEntries(Object.entries(SW_STATUS).flatMap(([k, v]) => [[k, k], [v, k]]));

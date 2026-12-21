@@ -13,6 +13,7 @@ import { createChangeRouter } from './changes.js';
 import { createSoftwareRouter } from './software.js';
 import { createHealthRouter } from './health.js';
 import { createComplianceRouter } from './compliance.js';
+import { createAiRouter } from './ai.js';
 import { pickThSheet, thToRows, buildThWorkbook, eqToThRow } from './excel-th.js';
 
 // ------------------------------------------------------------------ ค่าคงที่ของโดเมน
@@ -1379,6 +1380,7 @@ export function createAssetRouter() {
     assertUniqueTag, addIdentifier, writeStatus, transition, transfer, loadEquipment, normIdentifier, eqApi: toApi, TRANSITIONS }));
   r.use('/health', createHealthRouter({ ok, ApiError, audit }));
   r.use('/compliance', createComplianceRouter({ ok, ApiError, audit }));
+  r.use('/ai', createAiRouter({ ok, ApiError, audit }));
   r.use('/software', createSoftwareRouter({ ok, bad, notFound, s, audit, inScope, ApiError }));
   r.use('/inventory', createInventoryRouter({ ok, ApiError, bad, notFound, conflict, str, oneOf, dateField, uuidField, uuidParam, throwIf, audit, inScope, s }));
 
