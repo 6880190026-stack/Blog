@@ -1785,7 +1785,7 @@ function applyRoles() {
 // ------------------------------------------------------------------ เลือกจังหวัด / ไซต์
 async function showPicker(provinceId) {
   show('pickView');
-  document.title = 'ผังอาคาร 3 มิติ · กรมธนารักษ์';
+  document.title = 'ผังอาคาร 3 มิติ · SATS · กรมธนารักษ์';
   state.provinceId = provinceId;
   state.provinces = await api('/provinces');
   renderProvinces();

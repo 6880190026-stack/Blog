@@ -151,7 +151,7 @@ const RO_FILL = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF6B7280'
 /** สร้างไฟล์แบบฟอร์ม (data = แถวครุภัณฑ์ปัจจุบันสำหรับส่งออกแก้ไข, ว่าง = แบบฟอร์มเปล่าพร้อมตัวอย่าง) */
 export async function buildThWorkbook(user, data = null) {
   const wb = new ExcelJS.Workbook();
-  wb.creator = 'ระบบทะเบียนครุภัณฑ์ กรมธนารักษ์';
+  wb.creator = 'SATS · Smart Asset Tracking System กรมธนารักษ์';
   const params = user.province_ids ? [user.province_ids] : [];
   const sites = (await q(`SELECT s.code, s.name, p.name AS province FROM sites s JOIN provinces p ON p.id=s.province_id
     WHERE NOT s.archived ${user.province_ids ? 'AND s.province_id = ANY($1)' : ''} ORDER BY p.sort_order, s.code`, params)).rows;

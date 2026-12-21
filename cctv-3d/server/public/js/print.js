@@ -132,7 +132,7 @@ function floorPages(f, opts) {
       ${changes.length ? `<span><i style="background:#16a34a"></i>ปรับปรุงภายใน ${RECENT_DAYS} วัน (เลขอ้างอิงบันทึกการเปลี่ยนแปลง)</span>` : ''}
       ${pending.length ? `<span><i style="background:#fff;border:2px dashed #f59e0b"></i>รออนุมัติ ${pending.length} (ยังไม่ปรับในผัง)</span>` : ''}
       <span>· ครุภัณฑ์ ${nItems} รายการ ${pts.length} จุด · ขนาดผัง ${f.width_m}×${f.depth_m} ม.</span></div>
-    <div class="foot"><span>ตำแหน่งอ้างอิงทะเบียนครุภัณฑ์ (ระบบทะเบียนครุภัณฑ์ กรมธนารักษ์)</span><span>ชั้น ${f.floor}</span></div></section>`];
+    <div class="foot"><span>ตำแหน่งอ้างอิงทะเบียนครุภัณฑ์ (SATS · Smart Asset Tracking System กรมธนารักษ์)</span><span>ชั้น ${f.floor}</span></div></section>`];
   if (opts.table && pts.length) {
     const rows = pts.flatMap((p) => p.items.map((i, k) => `<tr>${k === 0 ? `<td rowspan="${p.items.length}">${esc(p.pointCode || '–')}<div>(${p.x}, ${p.y})</div></td>` : ''}
       <td>${esc(i.assetTag)}</td><td>${iconSvg(i.typeCode, 14)} ${esc(i.typeName)}</td><td>${esc(i.name)}</td>${opts.ip ? `<td>${esc(i.ip || '–')}</td>` : ''}
