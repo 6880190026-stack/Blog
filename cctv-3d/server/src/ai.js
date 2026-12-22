@@ -63,8 +63,23 @@ const aiConf = () => ({
   model: process.env.AI_MODEL || '',
   visionModel: process.env.AI_VISION_MODEL || process.env.AI_MODEL || '',
   apiKey: process.env.AI_API_KEY || '',
+  gcpAuth: process.env.AI_AUTH === 'gcp',
   timeoutMs: Number(process.env.AI_TIMEOUT_MS || 90000),
 });
+// Gemini บน Vertex AI: ใช้ token ของ service account ที่รันแอป (ขอจาก metadata server) ไม่ต้องเก็บ API key
+let gcpTok = { value: '', exp: 0 };
+async function gcpToken() {
+  if (gcpTok.value && Date.now() < gcpTok.exp) return gcpTok.value;
+  const res = await fetch('http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token', { headers: { 'Metadata-Flavor': 'Google' } });
+  if (!res.ok) throw new Error(`ขอ token ของ service account ไม่สำเร็จ (HTTP ${res.status})`);
+  const j = await res.json();
+  gcpTok = { value: j.access_token, exp: Date.now() + Math.max(60, (j.expires_in || 300) - 120) * 1000 };
+  return gcpTok.value;
+}
+async function authHeader(c) {
+  if (c.gcpAuth) return { Authorization: `Bearer ${await gcpToken()}` };
+  return c.apiKey ? { Authorization: `Bearer ${c.apiKey}` } : {};
+}
 export const aiConfigured = () => { const c = aiConf(); return !!(c.baseUrl && c.model); };
 
 /** แยก JSON ก้อนแรกออกจากคำตอบ (บางโมเดลใส่ข้อความหรือ ``` มาด้วย) */
@@ -86,7 +101,7 @@ async function chat(messages, { json = false, vision = false } = {}) {
   try {
     const res = await fetch(`${c.baseUrl}/chat/completions`, {
       method: 'POST', signal: ctl.signal,
-      headers: { 'Content-Type': 'application/json', ...(c.apiKey ? { Authorization: `Bearer ${c.apiKey}` } : {}) },
+      headers: { 'Content-Type': 'application/json', ...(await authHeader(c)) },
       body: JSON.stringify({ model, messages, temperature: 0, stream: false, ...(json ? { response_format: { type: 'json_object' } } : {}) }),
     });
     if (!res.ok) throw new Error(`โมเดลตอบกลับ HTTP ${res.status}`);
@@ -242,7 +257,7 @@ export function createAiRouter({ ok, ApiError, audit }) {
     const en = await enabledMap();
     const c = aiConf();
     ok(req, res, {
-      configured: aiConfigured(), model: c.model || null, visionModel: c.visionModel || null, canManage: central(req),
+      configured: aiConfigured(), provider: c.gcpAuth ? 'vertex' : 'openai-compatible', model: c.model || null, visionModel: c.visionModel || null, canManage: central(req),
       features: Object.fromEntries(AI_FEATURES.map((f) => [f, { name: FEATURE_TH[f], enabled: !!en[f], allowed: !!allowed(req, f) }])),
     });
   });
@@ -346,26 +361,44 @@ ${unknown.map((c) => `- คอลัมน์ ${c.index}: "${scrub(c.header).sli
     const question = String(req.body?.question || '').trim();
     if (!question || question.length > 500) throw new ApiError(400, 'VALIDATION_ERROR', 'คำถามต้องยาว 1–500 ตัวอักษร');
     const qClean = scrub(question);
+    // บทสนทนาก่อนหน้า (ให้ถามต่อได้ เช่น "แล้วภูเก็ตล่ะ") เก็บที่เบราว์เซอร์ ส่งมาไม่เกิน 6 ข้อความล่าสุด และตัดข้อมูลอ่อนไหวทุกครั้ง
+    const history = (Array.isArray(req.body?.history) ? req.body.history : []).slice(-6)
+      .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
+      .map((m) => ({ role: m.role, content: scrub(m.content).slice(0, 800) }));
+    const convo = history.length ? `บทสนทนาก่อนหน้า:\n${history.map((m) => `${m.role === 'user' ? 'ผู้ใช้' : 'ผู้ช่วย'}: ${m.content}`).join('\n')}\n\n` : '';
     const plan = await chat([
-      { role: 'system', content: `คุณช่วยเลือกเครื่องมือดึงข้อมูลจากระบบทะเบียนครุภัณฑ์ของกรมธนารักษ์ ตอบเป็น JSON เท่านั้น
+      { role: 'system', content: `คุณช่วยเลือกเครื่องมือดึงข้อมูลจากระบบ SATS (ทะเบียนครุภัณฑ์ของกรมธนารักษ์) ตอบเป็น JSON เท่านั้น
+ถ้าคำถามล่าสุดเป็นการถามต่อจากบทสนทนาก่อนหน้า ให้เติมเงื่อนไขที่ขาดจากบทสนทนา (เช่น จังหวัด สถานะ ประเภท)
 เครื่องมือ:
 ${Object.entries(TOOLS).map(([k, t]) => `- ${k}: ${t.th} · args ${t.args}`).join('\n')}
-รูปแบบคำตอบ: {"tool":"ชื่อเครื่องมือ","args":{...}} หรือ {"tool":"none"} ถ้าคำถามไม่เกี่ยวกับข้อมูลในระบบ` },
-      { role: 'user', content: qClean },
+รูปแบบคำตอบ: {"tool":"ชื่อเครื่องมือ","args":{...}} หรือ {"tool":"none"} ถ้าเป็นคำทักทาย คำถามวิธีใช้ หรือไม่เกี่ยวกับข้อมูลในระบบ` },
+      { role: 'user', content: `${convo}คำถามล่าสุด: ${qClean}` },
     ], { json: true });
     const p = parseJson(plan.text) || {};
     const tool = TOOLS[p.tool] ? p.tool : 'none';
     if (tool === 'none') {
-      const answer = 'คำถามนี้ไม่เกี่ยวกับข้อมูลในระบบ หรือระบบยังไม่มีข้อมูลที่ตอบได้ ลองถามเรื่องจำนวนครุภัณฑ์ สถานะอุปกรณ์ License หรือการแจ้งเตือน';
-      await aiAudit(req, 'qa', { target: qClean.slice(0, 80), model: plan.model, ms: plan.ms, detail: { question: qClean, tool, answer } });
-      return ok(req, res, { answer, tool, args: {}, data: null, verified: true, model: plan.model });
+      // คุยทั่วไป/ทักทาย: ให้ AI ตอบสั้น ๆ แต่ห้ามมีตัวเลขข้อมูล ถ้ามีตัวเลขที่ไม่ได้มาจากคำถาม ใช้ข้อความแม่แบบแทน
+      const fallback = 'ผมช่วยตอบเรื่องข้อมูลในระบบ SATS ได้ เช่น จำนวนครุภัณฑ์ตามจังหวัดหรือสถานะ อุปกรณ์ที่ดับอยู่ License ที่ใกล้หมดอายุ หรือค้นหาซอฟต์แวร์ ลองพิมพ์ถามได้เลยครับ';
+      let answer = fallback, model = plan.model, ms = plan.ms;
+      try {
+        const small = await chat([
+          { role: 'system', content: 'คุณคือผู้ช่วยของระบบ SATS (ระบบติดตามครุภัณฑ์อัจฉริยะ กรมธนารักษ์) ตอบภาษาไทยสุภาพ สั้นไม่เกิน 3 ประโยค ห้ามระบุตัวเลขหรือข้อมูลครุภัณฑ์ใด ๆ เพราะคำถามนี้ยังไม่ได้ดึงข้อมูลจากระบบ ถ้าคำถามไม่เกี่ยวกับงานครุภัณฑ์ ให้บอกสุภาพว่าช่วยได้เฉพาะเรื่องในระบบ แล้วยกตัวอย่างคำถามที่ถามได้' },
+          ...history, { role: 'user', content: qClean },
+        ]);
+        const t = scrub(small.text).trim().slice(0, 800);
+        if (t && numbersVerified(t, qClean).ok) answer = t;
+        model = small.model; ms += small.ms;
+      } catch { /* ใช้ข้อความแม่แบบ */ }
+      await aiAudit(req, 'qa', { target: qClean.slice(0, 80), model, ms, detail: { question: qClean, tool, answer } });
+      return ok(req, res, { answer, tool, args: {}, data: null, verified: true, model });
     }
     let data;
     try { data = await runTool(req, tool, p.args); } catch (e) { throw new ApiError(400, 'AI_TOOL_FAILED', `ดึงข้อมูลไม่สำเร็จ: ${e.message}`); }
     const safe = sanitize(data);
     const ctx = JSON.stringify(safe).slice(0, 8000);
     const ans = await chat([
-      { role: 'system', content: 'ตอบคำถามเป็นภาษาไทยสั้น กระชับ ใช้เฉพาะตัวเลขและข้อมูลที่ให้มาเท่านั้น ห้ามเดาหรือแต่งตัวเลข ถ้าข้อมูลไม่พอให้ตอบว่าไม่พบข้อมูล' },
+      { role: 'system', content: 'คุณคือผู้ช่วยของระบบ SATS ตอบคำถามเป็นภาษาไทยแบบสนทนา สั้น กระชับ ใช้เฉพาะตัวเลขและข้อมูลที่ให้มาเท่านั้น ห้ามเดาหรือแต่งตัวเลข ถ้าข้อมูลไม่พอให้ตอบว่าไม่พบข้อมูล' },
+      ...history,
       { role: 'user', content: `คำถาม: ${qClean}\nข้อมูลจากระบบ (${TOOLS[tool].th}):\n${ctx}` },
     ]);
     const answer = scrub(ans.text).trim().slice(0, 2000);

@@ -24,10 +24,18 @@ step "เปิด API ที่ต้องใช้"
 gc services enable run.googleapis.com sqladmin.googleapis.com artifactregistry.googleapis.com \
   cloudbuild.googleapis.com secretmanager.googleapis.com storage.googleapis.com iam.googleapis.com
 
+if [ "${AI_PROVIDER:-}" = "vertex" ]; then
+  step "Gemini บน Vertex AI (ใช้สิทธิ์ service account ของแอป ไม่ต้องมี API key)"
+  gc services enable aiplatform.googleapis.com
+fi
+
 step "Service account ของแอป ($SA)"
 gc iam service-accounts describe "$SA" >/dev/null 2>&1 ||
   gc iam service-accounts create "${SERVICE}-run" --display-name="CCTV 3D (Cloud Run)"
 gc projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$SA" --role=roles/cloudsql.client --condition=None >/dev/null
+if [ "${AI_PROVIDER:-}" = "vertex" ]; then
+  gc projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$SA" --role=roles/aiplatform.user --condition=None >/dev/null
+fi
 
 step "ถังเก็บผังและไฟล์ Excel (gs://$BUCKET) แบบส่วนตัว เปิด versioning"
 if ! gc storage buckets describe "gs://$BUCKET" >/dev/null 2>&1; then
@@ -116,6 +124,17 @@ APP_COMMIT: "${COMMIT}"
 MFA_REQUIRED_ROLES: "${MFA_REQUIRED_ROLES:-admin}"
 MFA_ISSUER: "${MFA_ISSUER:-CCTV3D}"
 YAML
+if [ "${AI_PROVIDER:-}" = "vertex" ]; then
+  AI_LOCATION="${AI_LOCATION:-global}"
+  AI_HOST="aiplatform.googleapis.com"; [ "$AI_LOCATION" = "global" ] || AI_HOST="${AI_LOCATION}-aiplatform.googleapis.com"
+  cat >> "$ENV_FILE" <<YAML
+AI_AUTH: "gcp"
+AI_BASE_URL: "https://${AI_HOST}/v1/projects/${PROJECT_ID}/locations/${AI_LOCATION}/endpoints/openapi"
+AI_MODEL: "${AI_MODEL:-google/gemini-2.5-flash}"
+AI_VISION_MODEL: "${AI_VISION_MODEL:-${AI_MODEL:-google/gemini-2.5-flash}}"
+AI_TIMEOUT_MS: "${AI_TIMEOUT_MS:-60000}"
+YAML
+fi
 NET_ARGS=()
 if [ -n "${VPC_NETWORK:-}" ]; then
   NET_ARGS=(--network="$VPC_NETWORK" --subnet="${VPC_SUBNET:?ตั้ง VPC_SUBNET ด้วย}" --vpc-egress=private-ranges-only)

@@ -1356,7 +1356,7 @@ async function aiPage(h) {
   if (!usable.length) { main('<div class="alert bad">บัญชีนี้ไม่มีฟีเจอร์ AI ที่ใช้ได้</div>'); return; }
   const tab = usable.some(([k]) => k === parseHashQuery(h).get('tab')) ? parseHashQuery(h).get('tab') : usable[0][0];
   const head = `<div class="page-h"><h1>ผู้ช่วย AI</h1></div>
-    <p class="note">${s.configured ? `เชื่อมต่อโมเดล <span class="mono">${esc(s.model)}</span> ภายในกรม` : '<b>ยังไม่ได้เชื่อมต่อโมเดล AI</b> (ผู้ดูแลระบบต้องตั้ง AI_BASE_URL และ AI_MODEL)'} ·
+    <p class="note">${s.configured ? `เชื่อมต่อโมเดล <span class="mono">${esc(String(s.model).replace(/^google\//, ''))}</span> ${s.provider === 'vertex' ? 'บน Google Cloud (Vertex AI) ในโปรเจกต์ของระบบ' : 'ภายในกรม'}` : '<b>ยังไม่ได้เชื่อมต่อโมเดล AI</b> (ผู้ดูแลระบบต้องตั้ง AI_BASE_URL และ AI_MODEL)'} ·
       ระบบตัด IP ชื่อผู้ถือครอง บัญชี License เบอร์โทร และอีเมลออกก่อนส่งให้ AI · ผลจาก AI เป็นฉบับร่าง ต้องตรวจก่อนใช้ทุกครั้ง · ทุกการใช้งานบันทึก Audit</p>
     <div class="tabs">${usable.map(([k, t]) => `<a class="btnlink ${k === tab ? 'tabon' : ''}" href="#/ai?tab=${k}">${t}</a>`).join('')}</div>`;
   const f = AI_TABS.find(([k]) => k === tab)[2];
@@ -1385,21 +1385,63 @@ function aiSettings(head, s) {
     try { await api(`/ai/settings/${b.dataset.aiToggle}`, { method: 'PATCH', body: { enabled: b.dataset.on === '1' } }); flash('บันทึกแล้ว'); route('#/ai?tab=settings'); } catch (e) { $('aiSetErr').innerHTML = errorBox(e); }
   }));
 }
+const AI_CHAT_KEY = 'sats.aiChat';
+const AI_SUGGEST = ['ภาพรวมครุภัณฑ์ทั้งหมดมีเท่าไร', 'ตอนนี้มีอุปกรณ์ดับอยู่ที่ไหนบ้าง', 'License ที่จะหมดใน 30 วันมีกี่รายการ', 'ค้นหาซอฟต์แวร์ Microsoft Office'];
+function aiChatLoad() { try { const v = JSON.parse(sessionStorage.getItem(AI_CHAT_KEY) || '[]'); return Array.isArray(v) ? v.slice(-40) : []; } catch { return []; } }
+function aiChatSave(msgs) { try { sessionStorage.setItem(AI_CHAT_KEY, JSON.stringify(msgs.slice(-40))); } catch { /* ไม่บันทึกก็ใช้งานได้ */ } }
+function aiMsgHtml(m) {
+  if (m.role === 'user') return `<div class="chat-msg me"><div class="bubble">${esc(m.content)}</div></div>`;
+  if (m.error) return `<div class="chat-msg ai"><div class="bubble err">${esc(m.content)}</div></div>`;
+  const meta = m.meta || {};
+  const check = meta.tool && meta.tool !== 'none'
+    ? (meta.verified ? '<span class="ok-t">✓ ตัวเลขตรงกับข้อมูลในระบบ</span>' : `<span class="warn-t">⚠ ตัวเลข ${esc((meta.unknownNumbers || []).join(', '))} ไม่พบในข้อมูลที่ดึงมา ตรวจก่อนใช้</span>`)
+    : '';
+  const src = meta.toolName ? `ข้อมูลจาก: ${esc(meta.toolName)}` : '';
+  return `<div class="chat-msg ai"><div class="avatar" aria-hidden="true">AI</div><div class="bubble"><div class="txt">${esc(m.content)}</div>
+    ${check || src ? `<div class="chat-meta">${[check, src].filter(Boolean).join(' · ')}</div>` : ''}
+    ${meta.data ? `<details><summary>ข้อมูลที่ระบบส่งให้ AI (ตัดข้อมูลอ่อนไหวแล้ว)</summary><pre class="mono">${esc(JSON.stringify(meta.data, null, 2))}</pre></details>` : ''}</div></div>`;
+}
 function aiAsk(head) {
-  main(`${head}<form id="aiAskF" class="airow"><input id="aiQ" maxlength="500" placeholder="เช่น จังหวัดกระบี่มีกล้องที่ดับอยู่กี่ตัว / License ที่หมดใน 30 วันมีกี่รายการ" style="flex:1;min-width:240px" required>
-    <button type="submit">ถาม</button></form><div id="aiAns"></div>`);
-  $('aiAskF').addEventListener('submit', async (ev) => {
-    ev.preventDefault();
-    const out = $('aiAns');
-    out.innerHTML = '<div class="note">กำลังค้นข้อมูลและสรุปคำตอบ…</div>';
+  const msgs = aiChatLoad();
+  main(`${head}<div class="chat-wrap">
+    <div class="chat-log" id="aiLog" aria-live="polite"></div>
+    <form id="aiAskF" class="chat-in">
+      <textarea id="aiQ" rows="1" maxlength="500" placeholder="พิมพ์คำถาม เช่น กระบี่มีกล้องดับกี่ตัว" aria-label="คำถามถึงผู้ช่วย AI"></textarea>
+      <button type="submit" class="primary" id="aiSend">ส่ง</button>
+      <button type="button" id="aiClear" title="ล้างบทสนทนา">ล้าง</button>
+    </form>
+    <div class="note">Enter ส่ง · Shift+Enter ขึ้นบรรทัดใหม่ · บทสนทนาเก็บในแท็บนี้เท่านั้น ปิดแท็บแล้วหายไป · AI ตอบจากข้อมูลตามสิทธิ์ของคุณ</div></div>`);
+  const log = $('aiLog'), input = $('aiQ'), send = $('aiSend');
+  const render = (typing = false) => {
+    log.innerHTML = msgs.length
+      ? msgs.map(aiMsgHtml).join('') + (typing ? '<div class="chat-msg ai"><div class="avatar" aria-hidden="true">AI</div><div class="bubble typing"><span></span><span></span><span></span></div></div>' : '')
+      : `<div class="chat-empty"><div class="avatar big" aria-hidden="true">AI</div><p>สวัสดีครับ ผมคือผู้ช่วยของระบบ SATS ถามเรื่องครุภัณฑ์ อุปกรณ์ที่ดับ หรือ License ได้เลย</p>
+          <div class="chips">${AI_SUGGEST.map((t) => `<button type="button" class="chip" data-q="${esc(t)}">${esc(t)}</button>`).join('')}</div></div>`;
+    log.scrollTop = log.scrollHeight;
+    log.querySelectorAll('[data-q]').forEach((b) => b.addEventListener('click', () => ask(b.dataset.q)));
+  };
+  const grow = () => { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 140)}px`; };
+  let busy = false;
+  async function ask(text) {
+    const question = String(text || '').trim();
+    if (!question || busy) return;
+    busy = true; send.disabled = true;
+    const history = msgs.filter((m) => !m.error).slice(-6).map((m) => ({ role: m.role, content: m.content }));
+    msgs.push({ role: 'user', content: question });
+    input.value = ''; grow(); render(true);
     try {
-      const d = (await api('/ai/ask', { method: 'POST', body: { question: $('aiQ').value } })).data;
-      out.innerHTML = `<div class="cmp-card ${d.verified ? 'ok' : 'warn'}"><div style="white-space:pre-wrap">${esc(d.answer)}</div>
-        <div class="note">${d.verified ? '✓ ตัวเลขในคำตอบตรงกับข้อมูลในระบบ' : `⚠ ตัวเลข ${esc((d.unknownNumbers || []).join(', '))} ไม่พบในข้อมูลที่ดึงมา ตรวจจากข้อมูลจริงก่อนใช้`}
-        ${d.toolName ? ` · ข้อมูลจาก: ${esc(d.toolName)}` : ''} · โมเดล ${esc(d.model)}</div>
-        ${d.data ? `<details><summary>ข้อมูลที่ระบบส่งให้ AI (ตัดข้อมูลอ่อนไหวแล้ว)</summary><pre class="mono" style="max-height:300px;overflow:auto">${esc(JSON.stringify(d.data, null, 2))}</pre></details>` : ''}</div>`;
-    } catch (e) { out.innerHTML = errorBox(e); }
-  });
+      const d = (await api('/ai/ask', { method: 'POST', body: { question, history } })).data;
+      msgs.push({ role: 'assistant', content: d.answer, meta: { tool: d.tool, toolName: d.toolName, verified: d.verified, unknownNumbers: d.unknownNumbers, data: d.data } });
+    } catch (e) {
+      msgs.push({ role: 'assistant', error: true, content: e?.message || 'เรียกผู้ช่วย AI ไม่สำเร็จ' });
+    }
+    aiChatSave(msgs); busy = false; send.disabled = false; render(); input.focus();
+  }
+  $('aiAskF').addEventListener('submit', (ev) => { ev.preventDefault(); ask(input.value); });
+  input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); ask(input.value); } });
+  input.addEventListener('input', grow);
+  $('aiClear').addEventListener('click', () => { msgs.length = 0; aiChatSave(msgs); render(); input.focus(); });
+  render(); input.focus();
 }
 async function aiSummary(head) {
   main(`${head}<button id="aiSumB" type="button">สร้างสรุปจากข้อมูลล่าสุด</button><div id="aiSum"></div>`);
