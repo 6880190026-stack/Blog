@@ -702,3 +702,15 @@ table.sw td.date, table.sw th.date { white-space: nowrap; }
 @keyframes aiDot { 0%, 80%, 100% { opacity: .25; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-3px); } }
 @media (prefers-reduced-motion: reduce) { .typing span { animation: none; opacity: .6; } }
 @media (max-width: 640px) { .chat-log { height: calc(100vh - 340px); padding: 10px; } .chat-msg .bubble { max-width: 92%; } }
+
+/* แจ้งปัญหาเครื่อง */
+#assetMain fieldset { border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin: 0 0 12px; }
+#assetMain fieldset legend { padding: 0 6px; font-weight: 600; }
+tr.click { cursor: pointer; } tr.click:hover td { background: var(--panel-2); }
+ul.timeline { list-style: none; margin: 0; padding: 0 0 0 12px; border-left: 2px solid var(--line); display: grid; gap: 8px; }
+ul.timeline li { position: relative; } ul.timeline li::before { content: ''; position: absolute; left: -18px; top: 6px; width: 10px; height: 10px; border-radius: 50%; background: var(--primary); }
+.sticker-sheet { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; margin-top: 10px; }
+.sticker { display: flex; gap: 8px; align-items: center; border: 1px dashed var(--line); border-radius: 8px; padding: 8px; background: #fff; color: #111; }
+.sticker .qr svg { width: 96px; height: 96px; display: block; } .sticker .txt { min-width: 0; }
+.sticker .h { font-weight: 700; font-size: 13px; color: #1f0685; } .sticker .tag { font-weight: 700; word-break: break-all; }
+.sticker .sm { font-size: 11px; color: #555; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

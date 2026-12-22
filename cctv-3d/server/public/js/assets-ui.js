@@ -430,10 +430,19 @@ async function equipmentDetail(id, h) {
         ${perm('equipment.assign') && !disposed ? '<button id="acMove">โอนย้าย</button>' : ''}
         ${perm('equipment.lifecycle') && e.allowedTransitions.includes('RETIRED') ? '<button class="danger" id="acRetire">ปลดระวาง</button>' : ''}
         ${site ? `<a class="btnlink" href="#/site/${site.siteId}?eq=${e.equipmentId}">ดูในผัง CCTV 3 มิติ</a>` : ''}
+        ${perm('equipment.operational') && !disposed ? `<a class="btnlink" href="#/tickets/new?tag=${encodeURIComponent(e.assetTag)}">แจ้งปัญหาเครื่องนี้</a><button id="acQr">สติกเกอร์ QR</button>` : ''}
+        ${perm('equipment.write') && !disposed ? '<button id="acQrRotate" title="สติกเกอร์เดิมจะใช้ไม่ได้ทันที">ออกรหัส QR ใหม่</button>' : ''}
       </div></div>
     <div class="tabs">${tabs.map(([k, t]) => `<button data-tab="${k}" class="${k === tab ? 'active' : ''}">${t}</button>`).join('')}</div>
     <div id="eqTab"></div>`);
   $('assetMain').querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => { location.hash = `#/equipment/${e.equipmentId}?tab=${b.dataset.tab}`; }; });
+  $('acQr')?.addEventListener('click', async () => {
+    try { const r = await api('/tickets/stickers', { method: 'POST', body: { assetTags: [e.assetTag] } }); if (r.data.length) printStickers(r.data); } catch (er) { flash(er.message, 'bad'); }
+  });
+  $('acQrRotate')?.addEventListener('click', async () => {
+    if (!confirm('ออกรหัส QR ใหม่? สติกเกอร์ที่ติดอยู่จะสแกนแจ้งปัญหาไม่ได้อีก ต้องพิมพ์ติดใหม่')) return;
+    try { await api(`/tickets/qr/${e.equipmentId}/rotate`, { method: 'POST', body: {} }); flash('ออกรหัสใหม่แล้ว พิมพ์สติกเกอร์ใหม่ได้จากปุ่ม "สติกเกอร์ QR"'); } catch (er) { flash(er.message, 'bad'); }
+  });
   const kv = (rows) => `<table class="kv">${rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('')}</table>`;
   const T = $('eqTab');
   if (tab === 'overview') {
@@ -1549,8 +1558,217 @@ function aiPlan(head) {
 // ------------------------------------------------------------------ เส้นทาง
 const UUID_RE = '[0-9a-fA-F-]{36}';
 /** คืน true ถ้าเป็นเส้นทางของโมดูลสินทรัพย์ */
+// ================================================================== แจ้งปัญหาเครื่อง (Service Desk · FR-49)
+const TK_BADGE = { NEW: 'op-OFFLINE', ASSIGNED: 'op-WARNING', IN_PROGRESS: 'op-WARNING', WAITING: 'op-WARNING', RESOLVED: 'op-ONLINE', CLOSED: 'op-ONLINE', CANCELLED: '' };
+const TK_PRI = { CRITICAL: 'op-OFFLINE', HIGH: 'op-OFFLINE', MEDIUM: '', LOW: '' };
+let tkMetaCache = null;
+const tkMeta = async () => (tkMetaCache ||= (await api('/tickets/meta')).data);
+const tkBadge = (t) => `<span class="badge ${TK_BADGE[t.status] || ''}">${esc(t.statusName)}</span>`;
+const tkPri = (t) => `<span class="badge ${TK_PRI[t.priority] || ''}">${esc(t.priorityName)}</span>`;
+function tkTabs(active) {
+  return `<div class="tabs">${[['queue', '#/tickets', 'คิวงาน'], ['new', '#/tickets/new', '+ รับแจ้ง (โทรศัพท์/walk-in)'], ['stickers', '#/tickets/stickers', 'พิมพ์สติกเกอร์ QR']]
+    .map(([k, href, t]) => `<a class="btnlink ${k === active ? 'tabon' : ''}" href="${href}">${t}</a>`).join('')}</div>`;
+}
+async function ticketList(h) {
+  setNav('tk');
+  const qs = parseHashQuery(h);
+  const status = qs.get('status') || 'OPEN', term = qs.get('q') || '', mine = qs.get('mine') === '1';
+  const [meta, stats, list] = await Promise.all([tkMeta(), api('/tickets/stats'), api(`/tickets?${new URLSearchParams({ status, q: term, ...(mine ? { mine: '1' } : {}) })}`)]);
+  const st = stats.data.byStatus;
+  const chip = (k, label, n) => `<a class="btnlink ${status === k ? 'tabon' : ''}" href="#/tickets?status=${k}${mine ? '&mine=1' : ''}">${label} <b>${n}</b></a>`;
+  main(`<div class="page-h"><h1>แจ้งปัญหาเครื่อง</h1></div>
+    ${meta.canHandle ? tkTabs('queue') : ''}
+    <div class="airow">${chip('OPEN', 'งานค้างทั้งหมด', stats.data.open)}${chip('NEW', 'รอรับเรื่อง', st.NEW)}${chip('IN_PROGRESS', 'กำลังดำเนินการ', st.IN_PROGRESS)}
+      ${chip('WAITING', 'รออะไหล่/ผู้ใช้', st.WAITING)}${chip('RESOLVED', 'แก้ไขแล้ว', st.RESOLVED)}${chip('CLOSED', 'ปิดงาน', st.CLOSED)}</div>
+    <form id="tkF" class="airow"><input id="tkQ" value="${esc(term)}" placeholder="ค้นหาเลขที่ใบแจ้ง เลขครุภัณฑ์ ชื่อผู้แจ้ง อาการ" style="flex:1;min-width:220px">
+      ${meta.canHandle ? `<label><input type="checkbox" id="tkMine" ${mine ? 'checked' : ''}> เฉพาะงานของฉัน</label>` : ''}<button type="submit">ค้นหา</button></form>
+    ${stats.data.urgentOpen ? `<div class="alert bad">มีเรื่องเร่งด่วน/วิกฤตค้างอยู่ ${stats.data.urgentOpen} เรื่อง</div>` : ''}
+    ${list.data.length ? `<div class="tblwrap"><table class="grid"><thead><tr><th>เลขที่</th><th>สถานะ</th><th>ความเร่งด่วน</th><th>เครื่อง</th><th>อาการ</th><th>ผู้แจ้ง</th><th>ช่องทาง</th><th>ผู้รับผิดชอบ</th><th>เวลาแจ้ง</th></tr></thead><tbody>
+      ${list.data.map((t) => `<tr class="click" data-href="#/tickets/${t.ticketId}"><td><a href="#/tickets/${t.ticketId}">${esc(t.ticketNo)}</a></td><td>${tkBadge(t)}</td><td>${tkPri(t)}</td>
+        <td>${t.equipment ? `${esc(t.equipment.assetTag)}<div class="note">${esc(t.equipment.equipmentName || '')}${t.equipment.locationName ? ` · ${esc(t.equipment.locationName)}` : ''}</div>` : `<span class="note">${esc(t.assetTagText || 'ไม่ระบุเครื่อง')}</span>`}</td>
+        <td><span class="badge">${esc(t.categoryName)}</span> ${esc(t.symptom.slice(0, 90))}${t.symptom.length > 90 ? '…' : ''}</td>
+        <td>${esc(t.reporterName)}<div class="note">${esc(t.reporterUnit || '')}</div></td><td>${esc(t.channelName)}</td><td>${esc(t.assignedName || '–')}</td><td>${fmtDT(t.createdAt)}</td></tr>`).join('')}
+      </tbody></table></div>` : '<div class="note" style="padding:20px 0">ไม่มีใบแจ้งในหมวดนี้</div>'}`);
+  $('tkF').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    location.hash = `#/tickets?${new URLSearchParams({ status, q: $('tkQ').value.trim(), ...($('tkMine')?.checked ? { mine: '1' } : {}) })}`;
+  });
+  $('tkMine')?.addEventListener('change', () => $('tkF').requestSubmit());
+  document.querySelectorAll('#assetMain tr.click').forEach((tr) => tr.addEventListener('click', (ev) => { if (ev.target.tagName !== 'A') location.hash = tr.dataset.href; }));
+}
+
+/** สแกน QR บนสติกเกอร์หรือบาร์โค้ดเลขครุภัณฑ์ด้วยกล้อง (BarcodeDetector) · เครื่องอ่านบาร์โค้ดแบบ USB พิมพ์ลงช่องเลขครุภัณฑ์ได้เลย */
+async function scanCode(box) {
+  if (!('BarcodeDetector' in window) || !navigator.mediaDevices?.getUserMedia) throw new Error('เบราว์เซอร์นี้สแกนด้วยกล้องไม่ได้ ใช้ Chrome บนมือถือ หรือพิมพ์/ยิงบาร์โค้ดเลขครุภัณฑ์ลงช่องแทน');
+  const det = new window.BarcodeDetector({ formats: ['qr_code', 'code_128', 'code_39', 'ean_13'] });
+  const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+  box.innerHTML = '<video playsinline muted style="width:100%;max-width:360px;border-radius:10px;border:1px solid var(--line)"></video><div><button type="button" id="scanStop">ปิดกล้อง</button></div>';
+  const v = box.querySelector('video');
+  v.srcObject = stream; await v.play();
+  let stop = false;
+  const end = () => { stop = true; stream.getTracks().forEach((t) => t.stop()); box.innerHTML = ''; };
+  box.querySelector('#scanStop').addEventListener('click', end);
+  return new Promise((resolve) => {
+    const tick = async () => {
+      if (stop) return resolve(null);
+      try { const c = await det.detect(v); if (c[0]?.rawValue) { end(); return resolve(c[0].rawValue); } } catch { /* ลองเฟรมถัดไป */ }
+      setTimeout(tick, 250);
+    };
+    tick();
+  });
+}
+
+async function ticketNew(h) {
+  setNav('tk');
+  const meta = await tkMeta();
+  if (!meta.canHandle) { main('<div class="alert bad">เฉพาะผู้รับเรื่อง/ผู้ดูแลอุปกรณ์</div>'); return; }
+  const opt = (o, sel = '') => Object.entries(o).map(([k, v]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${esc(v)}</option>`).join('');
+  main(`<div class="page-h"><h1>แจ้งปัญหาเครื่อง</h1></div>${tkTabs('new')}
+    <form id="tkNew" class="form-grid" style="max-width:820px">
+      <fieldset><legend>1. เครื่องที่มีปัญหา</legend>
+        <div class="airow"><input id="tkTag" placeholder="เลขครุภัณฑ์ (พิมพ์ หรือยิงบาร์โค้ด แล้วกด Enter)" style="flex:1;min-width:220px" autocomplete="off">
+          <button type="button" id="tkFind">ค้นหา</button><button type="button" id="tkScan">📷 สแกน QR/บาร์โค้ด</button></div>
+        <div id="tkScanBox"></div><div id="tkEq" class="note">ยังไม่ได้เลือกเครื่อง · ถ้าผู้แจ้งไม่ทราบเลขครุภัณฑ์ บันทึกต่อได้เลย</div>
+      </fieldset>
+      <fieldset><legend>2. ผู้แจ้ง</legend>
+        <div class="airow"><select id="tkCh"><option value="PHONE">โทรศัพท์</option><option value="WALKIN">มาติดต่อด้วยตนเอง</option></select>
+          <input id="tkName" placeholder="ชื่อ-นามสกุล *" required maxlength="150" style="flex:1;min-width:180px">
+          <input id="tkPhone" placeholder="เบอร์ติดต่อ / เบอร์ภายใน" maxlength="40"><input id="tkUnit" placeholder="หน่วยงาน/ฝ่าย" maxlength="200" style="flex:1;min-width:160px"></div>
+      </fieldset>
+      <fieldset><legend>3. อาการ</legend>
+        <textarea id="tkSym" rows="4" maxlength="2000" required placeholder="เช่น เปิดเครื่องไม่ติด มีเสียงปี๊บ 3 ครั้ง / พิมพ์ไม่ออก ไฟกะพริบสีส้ม" style="width:100%"></textarea>
+        <div class="airow"><label>หมวด <select id="tkCat"><option value="">ให้ AI/ระบบเสนอ</option>${opt(meta.categories)}</select></label>
+          <label>ความเร่งด่วน <select id="tkPri"><option value="">ให้ AI/ระบบเสนอ</option>${opt(meta.priorities)}</select></label>
+          <label><input type="checkbox" id="tkAi" checked> ให้ AI ช่วยวิเคราะห์อาการ</label></div>
+      </fieldset>
+      <div class="airow"><button type="submit" class="primary">บันทึกใบแจ้ง</button><span class="note">AI ได้รับเฉพาะอาการ (ตัดชื่อ เบอร์ เลขครุภัณฑ์ และ IP ออกแล้ว)</span></div>
+      <div id="tkNewErr"></div>
+    </form>`);
+  let eq = null;
+  const showEq = (d) => {
+    eq = d;
+    $('tkEq').innerHTML = d ? `<div class="cmp-card ok"><b>${esc(d.assetTag)}</b> ${esc(d.equipmentName || '')}<div class="note">${esc(d.typeName || '')} · ${esc(d.locationName || '-')} · ${esc(d.provinceName || '')}</div>
+        ${d.recent?.length ? `<div class="note">เรื่องล่าสุดของเครื่องนี้: ${d.recent.map((t) => `<a href="#/tickets/${t.ticketId}">${esc(t.ticketNo)}</a> ${esc(t.statusName)}`).join(' · ')}</div>` : ''}</div>`
+      : '<div class="alert">ไม่พบเครื่องนี้ในจังหวัดที่คุณดูแล · บันทึกต่อได้ ระบบจะเก็บเลขที่พิมพ์ไว้</div>';
+  };
+  const find = async (raw) => {
+    const v = String(raw || '').trim();
+    if (!v) return;
+    const isQr = /[?&]t=|^[A-Za-z0-9_-]{20,}$/.test(v);
+    try { showEq((await api(`/tickets/lookup?${new URLSearchParams(isQr ? { qr: v } : { tag: v })}`)).data); } catch (e) { $('tkEq').innerHTML = errorBox(e); }
+  };
+  $('tkFind').addEventListener('click', () => find($('tkTag').value));
+  $('tkTag').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); find($('tkTag').value); } });
+  $('tkScan').addEventListener('click', async () => {
+    try { const code = await scanCode($('tkScanBox')); if (code) { $('tkTag').value = /[?&]t=/.test(code) ? '(สแกน QR)' : code; await find(code); } } catch (e) { $('tkEq').innerHTML = `<div class="alert">${esc(e.message)}</div>`; }
+  });
+  $('tkNew').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const btn = ev.submitter; btn.disabled = true; btn.textContent = $('tkAi').checked ? 'กำลังบันทึกและวิเคราะห์…' : 'กำลังบันทึก…';
+    try {
+      const d = (await api('/tickets', { method: 'POST', body: {
+        equipmentId: eq?.equipmentId, assetTagText: eq ? '' : $('tkTag').value.trim(), channel: $('tkCh').value,
+        reporterName: $('tkName').value, reporterPhone: $('tkPhone').value, reporterUnit: $('tkUnit').value, symptom: $('tkSym').value,
+        category: $('tkCat').value || undefined, priority: $('tkPri').value || undefined, useAi: $('tkAi').checked } })).data;
+      flash(`บันทึกใบแจ้ง ${d.ticketNo} แล้ว`);
+      location.hash = `#/tickets/${d.ticketId}`;
+    } catch (e) { $('tkNewErr').innerHTML = errorBox(e); btn.disabled = false; btn.textContent = 'บันทึกใบแจ้ง'; }
+  });
+  const pre = parseHashQuery(h).get('tag');
+  if (pre) { $('tkTag').value = pre; find(pre); }
+  $('tkTag').focus();
+}
+
+async function ticketDetail(id) {
+  setNav('tk');
+  const [meta, res] = await Promise.all([tkMeta(), api(`/tickets/${id}`)]);
+  const t = res.data;
+  const ai = t.aiSuggestion;
+  const nextBtn = { ASSIGNED: 'รับเรื่อง', IN_PROGRESS: 'เริ่มดำเนินการ', WAITING: 'รออะไหล่/รอผู้ใช้', RESOLVED: 'แก้ไขแล้ว', CLOSED: 'ปิดงาน', CANCELLED: 'ยกเลิก', NEW: 'คืนเป็นรอรับเรื่อง' };
+  const opt = (o, sel) => Object.entries(o).map(([k, v]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${esc(v)}</option>`).join('');
+  main(`<div class="page-h"><div><h1>${esc(t.ticketNo)} ${tkBadge(t)} ${tkPri(t)}</h1>
+      <div class="note">แจ้งเมื่อ ${fmtDT(t.createdAt)} · ทาง${esc(t.channelName)} · บันทึกโดย ${esc(t.createdByName || '-')}${t.assignedName ? ` · ผู้รับผิดชอบ <b>${esc(t.assignedName)}</b>` : ''}</div></div>
+      <div class="actions"><a class="btnlink" href="#/tickets">‹ คิวงาน</a></div></div>
+    <div class="cmp-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px">
+      <div class="cmp-card"><h3>อาการที่แจ้ง</h3><div style="white-space:pre-wrap">${esc(t.symptom)}</div><div><span class="badge">${esc(t.categoryName)}</span></div>
+        ${t.resolution ? `<h3>วิธีแก้ไข</h3><div style="white-space:pre-wrap">${esc(t.resolution)}</div>` : ''}</div>
+      <div class="cmp-card"><h3>ผู้แจ้ง</h3><div>${esc(t.reporterName)}</div><div class="note">${esc(t.reporterUnit || '')}</div>
+        <div>${t.reporterPhone ? `☎ ${t.reporterPhone === '•••' ? '•••' : `<a href="tel:${esc(t.reporterPhone.replace(/[^\d+#]/g, ''))}">${esc(t.reporterPhone)}</a>`}` : '<span class="note">ไม่ได้ให้เบอร์</span>'}</div>
+        <h3>เครื่อง</h3>${t.equipment ? `<div><a href="#/equipment/${t.equipment.equipmentId}">${esc(t.equipment.assetTag)}</a> ${esc(t.equipment.equipmentName || '')}</div>
+          <div class="note">${esc(t.equipment.typeName || '')} · ${esc(t.equipment.locationName || '-')} · ${esc(t.provinceName || '')}</div>` : `<div class="note">${esc(t.assetTagText || 'ไม่ระบุเครื่อง')}</div>`}
+        <div class="note">ผู้แจ้งดูสถานะได้ที่ลิงก์: <a href="${esc(t.statusUrl)}" target="_blank" rel="noopener">เปิดหน้าติดตาม</a></div></div>
+      <div class="cmp-card ${ai ? 'ok' : ''}"><h3>AI วิเคราะห์อาการ</h3>
+        ${ai ? `<div>เสนอหมวด <b>${esc(meta.categories[ai.category] || ai.category)}</b> · ความเร่งด่วน <b>${esc(meta.priorities[ai.priority] || ai.priority)}</b></div>
+          ${ai.summary ? `<div>${esc(ai.summary)}</div>` : ''}${ai.tips?.length ? `<div class="note">ขั้นตอนที่แนะนำผู้ใช้:</div><ol style="margin:0 0 0 18px">${ai.tips.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>` : ''}
+          <div class="note">ฉบับร่างจาก AI · ${fmtDT(ai.at)}</div>` : '<div class="note">ยังไม่มีผลวิเคราะห์</div>'}
+        ${meta.canHandle ? '<div><button type="button" id="tkTriage">ให้ AI วิเคราะห์อีกครั้ง</button></div>' : ''}</div>
+    </div>
+    ${meta.canHandle && t.nextStatuses.length ? `<div class="cmp-card" style="margin-top:12px"><h3>ดำเนินการ</h3>
+      <div class="airow">${!t.assignedTo || t.status === 'NEW' ? '<button type="button" class="primary" id="tkMe">รับเรื่องนี้ (มอบหมายให้ฉัน)</button>' : ''}
+        ${t.nextStatuses.filter((x) => x !== 'ASSIGNED').map((x) => `<button type="button" data-st="${x}">${esc(nextBtn[x] || x)}</button>`).join('')}</div>
+      <div class="airow"><label>หมวด <select id="tkCat">${opt(meta.categories, t.category)}</select></label><label>ความเร่งด่วน <select id="tkPri">${opt(meta.priorities, t.priority)}</select></label></div>
+      <textarea id="tkRes" rows="2" maxlength="2000" placeholder="วิธีแก้ไข (ต้องกรอกก่อนกด &quot;แก้ไขแล้ว&quot; ผู้แจ้งจะเห็นข้อความนี้)" style="width:100%">${esc(t.resolution || '')}</textarea>
+      <textarea id="tkNote" rows="2" maxlength="2000" placeholder="บันทึกภายใน (ผู้แจ้งไม่เห็น) · ต้องระบุเหตุผลถ้ายกเลิก" style="width:100%"></textarea>
+      <div class="airow"><button type="button" id="tkSave">บันทึก</button><span id="tkErr"></span></div></div>` : ''}
+    <div class="cmp-card" style="margin-top:12px"><h3>ไทม์ไลน์</h3>
+      ${t.notes.length ? `<ul class="timeline">${t.notes.map((n) => `<li><span class="note">${fmtDT(n.at)} · ${esc(n.by)}</span><div>${n.kind === 'NOTE' ? '📝 ' : n.kind === 'ASSIGN' ? '👤 ' : '● '}${esc(n.note)}</div></li>`).join('')}</ul>` : '<div class="note">ยังไม่มีการดำเนินการ</div>'}</div>
+    ${t.history.length ? `<div class="cmp-card" style="margin-top:12px"><h3>เรื่องก่อนหน้าของเครื่องนี้</h3>${t.history.map((x) => `<div><a href="#/tickets/${x.ticketId}">${esc(x.ticketNo)}</a> ${esc(x.statusName)} · ${esc(x.categoryName)} · ${fmtDT(x.createdAt)}<div class="note">${esc(x.symptom)}</div></div>`).join('')}</div>` : ''}`);
+  const patch = async (body) => {
+    try { await api(`/tickets/${id}`, { method: 'PATCH', body: { rowVersion: t.rowVersion, ...body } }); flash('บันทึกแล้ว'); tkMetaCache = null; route(location.hash, true); }
+    catch (e) { const el = $('tkErr'); if (el) el.innerHTML = errorBox(e); else flash(e.message, 'bad'); }
+  };
+  const form = () => ({ note: $('tkNote').value.trim() || undefined, resolution: $('tkRes').value.trim() !== (t.resolution || '') ? $('tkRes').value.trim() : undefined,
+    category: $('tkCat').value !== t.category ? $('tkCat').value : undefined, priority: $('tkPri').value !== t.priority ? $('tkPri').value : undefined });
+  $('tkMe')?.addEventListener('click', () => patch({ assignToMe: true }));
+  document.querySelectorAll('[data-st]').forEach((b) => b.addEventListener('click', () => patch({ ...form(), status: b.dataset.st })));
+  $('tkSave')?.addEventListener('click', () => patch(form()));
+  $('tkTriage')?.addEventListener('click', async (ev) => {
+    ev.target.disabled = true; ev.target.textContent = 'กำลังวิเคราะห์…';
+    try { await api(`/tickets/${id}/triage`, { method: 'POST', body: {} }); route(location.hash, true); } catch (e) { flash(e.message, 'bad'); ev.target.disabled = false; ev.target.textContent = 'ให้ AI วิเคราะห์อีกครั้ง'; }
+  });
+}
+
+async function ticketStickers() {
+  setNav('tk');
+  const meta = await tkMeta();
+  if (!meta.canHandle) { main('<div class="alert bad">เฉพาะผู้รับเรื่อง/ผู้ดูแลอุปกรณ์</div>'); return; }
+  main(`<div class="page-h"><h1>แจ้งปัญหาเครื่อง</h1></div>${tkTabs('stickers')}
+    <p class="note">พิมพ์สติกเกอร์ QR ติดที่เครื่อง เจ้าหน้าที่สแกนด้วยกล้องมือถือแล้วกรอก e-form แจ้งปัญหาได้ทันทีโดยไม่ต้องเข้าระบบ
+      QR เก็บรหัสสุ่ม ไม่ใช่เลขครุภัณฑ์ (ถ้าสติกเกอร์หาย ผู้ดูแลทะเบียนออกรหัสใหม่ได้ที่หน้าเครื่อง)</p>
+    <form id="stF" class="form-grid" style="max-width:820px"><textarea id="stTags" rows="5" placeholder="เลขครุภัณฑ์ คั่นด้วยขึ้นบรรทัดใหม่ ช่องว่าง หรือจุลภาค (สูงสุด 300 เครื่อง)" style="width:100%"></textarea>
+      <div class="airow"><button type="submit" class="primary">สร้างสติกเกอร์</button><span class="note">ขนาดสติกเกอร์ 6.3 × 3.8 ซม. (A4 21 ดวง)</span></div></form><div id="stOut"></div>`);
+  $('stF').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    $('stOut').innerHTML = '<div class="note">กำลังสร้าง…</div>';
+    try {
+      const r = await api('/tickets/stickers', { method: 'POST', body: { assetTags: $('stTags').value } });
+      if (!r.data.length) { $('stOut').innerHTML = '<div class="alert">ไม่พบเครื่องที่ระบุในจังหวัดที่คุณดูแล</div>'; return; }
+      $('stOut').innerHTML = `${r.meta.notFound?.length ? `<div class="alert">ไม่พบ: ${esc(r.meta.notFound.join(', '))}</div>` : ''}
+        <div class="airow"><b>${r.data.length} ดวง</b><button type="button" class="primary" id="stPrint">พิมพ์</button></div>
+        <div class="sticker-sheet">${r.data.map(stickerHtml).join('')}</div>`;
+      $('stPrint').addEventListener('click', () => printStickers(r.data));
+    } catch (e) { $('stOut').innerHTML = errorBox(e); }
+  });
+}
+// svg มาจากไลบรารี qrcode ฝั่งเซิร์ฟเวอร์ (ไม่มีข้อความจากผู้ใช้) · ข้อความอื่น escape ทั้งหมด
+const stickerHtml = (x) => `<div class="sticker"><div class="qr">${x.svg}</div><div class="txt"><div class="h">สแกนแจ้งปัญหาเครื่อง</div>
+  <div class="tag">${esc(x.assetTag)}</div><div class="sm">${esc(x.equipmentName || x.typeName || '')}</div><div class="sm">SATS · กรมธนารักษ์</div></div></div>`;
+function printStickers(items) {
+  const w = window.open('', '_blank');
+  if (!w) { flash('เบราว์เซอร์บล็อกหน้าต่างใหม่ อนุญาต pop-up แล้วลองอีกครั้ง', 'bad'); return; }
+  w.document.write(`<!doctype html><html lang="th"><head><meta charset="utf-8"><title>สติกเกอร์ QR แจ้งปัญหาเครื่อง</title><style>
+    @page { size: A4; margin: 15mm 7mm; } body { margin: 0; font-family: 'Sarabun', 'Noto Sans Thai', sans-serif; }
+    .sheet { display: grid; grid-template-columns: repeat(3, 63.5mm); grid-auto-rows: 38.1mm; gap: 0 2.5mm; }
+    .sticker { display: flex; gap: 2mm; align-items: center; padding: 2mm 3mm; box-sizing: border-box; border: 0.2mm dashed #bbb; overflow: hidden; break-inside: avoid; }
+    .qr svg { width: 30mm; height: 30mm; display: block; } .txt { min-width: 0; } .h { font-weight: 700; font-size: 9pt; color: #1f0685; }
+    .tag { font-weight: 700; font-size: 10pt; word-break: break-all; } .sm { font-size: 7pt; color: #444; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  </style></head><body><div class="sheet">${items.map(stickerHtml).join('')}</div></body></html>`);
+  w.document.close();
+  setTimeout(() => { w.focus(); w.print(); }, 400); // CSP ไม่อนุญาตสคริปต์ในหน้า จึงสั่งพิมพ์จากหน้าหลัก
+}
+
 export function isAssetRoute(h) {
-  return h === '' || h === '#' || h === '#/' || /^#\/(equipment|locations|reference|audit|inventory|changes|software|issues|compliance|ai)(\/|\?|#|$)/.test(h);
+  return h === '' || h === '#' || h === '#/' || /^#\/(equipment|locations|reference|audit|inventory|changes|software|issues|compliance|ai|tickets)(\/|\?|#|$)/.test(h);
 }
 // กันหน้าที่โหลดช้าเขียนทับหน้าที่ผู้ใช้กดไปแล้ว (เช่น แดชบอร์ดโหลดเสร็จหลังเปิดทะเบียนครุภัณฑ์)
 // หน้าเก่าโหลดเสร็จทีหลังหน้าล่าสุด = วาดหน้าล่าสุดใหม่อีกครั้ง
@@ -1585,6 +1803,10 @@ async function renderRoute(h, force = false) {
     else if (/^#\/issues/.test(h)) await issuesPage(h);
     else if (/^#\/compliance/.test(h)) await compliancePage(h);
     else if (/^#\/ai(\?|$)/.test(h)) await aiPage(h);
+    else if (/^#\/tickets\/new/.test(h)) await ticketNew(h);
+    else if (/^#\/tickets\/stickers/.test(h)) await ticketStickers(h);
+    else if ((m = h.match(new RegExp(`^#/tickets/(${UUID_RE})$`)))) await ticketDetail(m[1]);
+    else if (/^#\/tickets/.test(h)) await ticketList(h);
     else if (/^#\/audit/.test(h)) {
       if (!perm('audit.read') || H.me().province_ids) main('<div class="alert bad">Audit Log รวมดูได้เฉพาะ Central Admin และ Auditor ส่วนกลาง</div>');
       else await auditPage(h);
@@ -1601,6 +1823,7 @@ function renderNav() {
     ['eq', '#/equipment', '☰', 'ทะเบียนครุภัณฑ์'],
     ['loc', '#/locations', '⌂', 'สถานที่'],
     ['sw', '#/software', '⧉', 'ซอฟต์แวร์ / License <span id="navSw" class="cnt" hidden title="License หมดอายุแล้วหรือจะหมดใน 30 วัน"></span>'],
+    ['tk', '#/tickets', '✆', 'แจ้งปัญหาเครื่อง <span id="navTk" class="cnt" hidden title="เรื่องใหม่ที่ยังไม่มีผู้รับ"></span>'],
     ['inv', '#/inventory', '▤', 'เบิก-ยืม-คืน'],
     ['chg', '#/changes', '⇄', 'คำขอเปลี่ยนแปลง <span id="navChg" class="cnt" hidden></span>'],
     ['ref', '#/reference', '⚑', 'ข้อมูลอ้างอิง'],
@@ -1615,6 +1838,7 @@ function renderNav() {
     aiLink.hidden = true;
     api('/ai/status').then((r) => { aiLink.hidden = !(r.data.canManage || Object.values(r.data.features).some((f) => f.enabled && f.allowed)); }).catch(() => {});
   }
+  api('/tickets/stats').then((r) => { const b = $('navTk'); if (b) { b.textContent = r.data.newCount; b.hidden = !r.data.newCount; } }).catch(() => {});
   api('/change-requests?status=PENDING&limit=1').then((r) => { const b = $('navChg'); if (b) { b.textContent = r.meta.pending; b.hidden = !r.meta.pending; } }).catch(() => {});
   api('/software/expiry?limit=1').then((r) => { const b = $('navSw'), n = r.data.expired + r.data.d30; if (b) { b.textContent = n; b.hidden = !n; } }).catch(() => {});
   if (isCentral()) {

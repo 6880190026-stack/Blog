@@ -17,8 +17,8 @@ import { isCentralAdmin } from './changes.js';
 import { TH_COLS, thHeaderKey } from './excel-th.js';
 import { swHeaderKey, SW_LABELS } from './software.js';
 
-export const AI_FEATURES = ['excel_map', 'qa', 'summary', 'plan_vision'];
-const FEATURE_TH = { excel_map: 'จับคู่คอลัมน์ Excel', qa: 'ถาม-ตอบทะเบียน', summary: 'สรุปรายงานผู้บริหาร', plan_vision: 'อ่านผังที่เป็นภาพ' };
+export const AI_FEATURES = ['excel_map', 'qa', 'summary', 'plan_vision', 'ticket_triage'];
+export const FEATURE_TH = { excel_map: 'จับคู่คอลัมน์ Excel', qa: 'ถาม-ตอบทะเบียน', summary: 'สรุปรายงานผู้บริหาร', plan_vision: 'อ่านผังที่เป็นภาพ', ticket_triage: 'วิเคราะห์ใบแจ้งปัญหาเครื่อง' };
 
 // ------------------------------------------------------------------ ตัดข้อมูลอ่อนไหว (C-01)
 const IP_RE = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g;
@@ -132,6 +132,7 @@ const TOOLS = {
   license_expiry: { th: 'จำนวน License ที่หมดอายุแล้วและจะหมดใน 30/90 วัน', args: '{}' },
   software_search: { th: 'ค้นหาทะเบียนซอฟต์แวร์/License ตามชื่อซอฟต์แวร์ ยี่ห้อ หรือจังหวัด', args: '{"q":"คำค้น","province":"ชื่อจังหวัด"}' },
   alerts: { th: 'อุปกรณ์ที่ดับหรือมีการแจ้งเตือนอยู่ตอนนี้ รายอาคาร', args: '{}' },
+  tickets: { th: 'ใบแจ้งปัญหาเครื่อง (Service Desk): จำนวนตามสถานะ เรื่องค้าง เรื่องเร่งด่วน และรายการล่าสุด', args: '{"status":"OPEN|NEW|IN_PROGRESS|WAITING|RESOLVED|CLOSED","q":"คำค้น เช่น เลขครุภัณฑ์ หรือเลขที่ใบแจ้ง"}' },
 };
 async function callApi(req, path) {
   const res = await fetch(`http://127.0.0.1:${req.socket.localPort || config.port}${path}`, {
@@ -170,6 +171,12 @@ async function runTool(req, name, args = {}) {
       return { total: r.meta?.total ?? (r.data || []).length, items: r.data };
     }
     case 'alerts': return callApi(req, '/api/alerts');
+    case 'tickets': {
+      const st = ['NEW', 'ASSIGNED', 'IN_PROGRESS', 'WAITING', 'RESOLVED', 'CLOSED', 'CANCELLED', 'OPEN'].includes(String(a.status || '').toUpperCase()) ? String(a.status).toUpperCase() : 'OPEN';
+      const [stats, list] = await Promise.all([callApi(req, '/api/v1/tickets/stats'), callApi(req, `/api/v1/tickets?${qs({ status: st, q: str(a.q, 60), limit: 20 })}`)]);
+      return { stats: stats.data, tickets: (list.data || []).map((t) => ({ ticketNo: t.ticketNo, status: t.statusName, category: t.categoryName, priority: t.priorityName,
+        assetTag: t.equipment?.assetTag || t.assetTagText, equipmentName: t.equipment?.equipmentName, location: t.equipment?.locationName, createdAt: t.createdAt })) };
+    }
     default: return null;
   }
 }
@@ -215,6 +222,35 @@ async function loadXlsx(buf) {
   return wb;
 }
 
+// ------------------------------------------------------------------ AI-05 วิเคราะห์ใบแจ้งปัญหาเครื่อง
+export const TICKET_CATEGORIES = { HARDWARE: 'ตัวเครื่อง/อุปกรณ์', SOFTWARE: 'โปรแกรม', NETWORK: 'เครือข่าย/อินเทอร์เน็ต', PRINTER: 'เครื่องพิมพ์', ACCOUNT: 'บัญชีผู้ใช้/รหัสผ่าน', POWER: 'ไฟฟ้า/UPS', CCTV: 'กล้องวงจรปิด', OTHER: 'อื่น ๆ' };
+export const TICKET_PRIORITY = { LOW: 'ไม่เร่งด่วน', MEDIUM: 'ปกติ', HIGH: 'เร่งด่วน', CRITICAL: 'วิกฤต (กระทบหลายคน/งานบริการ)' };
+export const aiFeatureEnabled = async (f) => !!(await q('SELECT enabled FROM ai_settings WHERE feature=$1', [f])).rows[0]?.enabled;
+/** อ่านอาการที่ผู้ใช้พิมพ์ (ตัดข้อมูลอ่อนไหวก่อน) แล้วเสนอหมวด ความเร่งด่วน สรุปสั้น และขั้นตอนที่ผู้ใช้ลองทำเองได้อย่างปลอดภัย
+ *  ส่งเฉพาะอาการ + ประเภทเครื่อง ไม่ส่งชื่อ/เบอร์ผู้แจ้ง เลขครุภัณฑ์ หรือสถานที่ */
+const TAG_LIKE = /(?<![\w])[A-Za-z\u0E01-\u0E2E]{1,8}[.\-/]?\d[\w.\-/]{2,}/g;
+export async function triageTicket({ symptom, typeName = '', assetTag = '' }) {
+  let text = scrub(symptom);
+  if (assetTag) text = text.split(assetTag).join('<เลขครุภัณฑ์>');
+  text = text.replace(TAG_LIKE, '<รหัส>').slice(0, 1500);
+  const r = await chat([
+    { role: 'system', content: `คุณช่วยคัดกรองใบแจ้งปัญหาคอมพิวเตอร์และอุปกรณ์ไอทีของหน่วยงานราชการ ตอบเป็น JSON เท่านั้น
+หมวด: ${Object.entries(TICKET_CATEGORIES).map(([k, v]) => `${k}=${v}`).join(', ')}
+ความเร่งด่วน: LOW=ไม่เร่งด่วน, MEDIUM=ปกติ, HIGH=ใช้งานไม่ได้ 1 เครื่อง, CRITICAL=กระทบหลายคนหรืองานบริการประชาชน
+tips = ขั้นตอนที่ผู้ใช้ทั่วไปลองทำเองได้อย่างปลอดภัย 0–4 ข้อ (ห้ามแนะนำให้เปิดฝาเครื่อง แก้ registry ลงโปรแกรมเอง หรือส่งรหัสผ่าน)
+รูปแบบ: {"category":"...","priority":"...","summary":"สรุปอาการ 1 ประโยค","tips":["..."]}` },
+    { role: 'user', content: `ประเภทเครื่อง: ${scrub(typeName).slice(0, 80) || 'ไม่ทราบ'}\nอาการที่แจ้ง: ${text}` },
+  ], { json: true });
+  const j = parseJson(r.text) || {};
+  return {
+    category: TICKET_CATEGORIES[j.category] ? j.category : 'OTHER',
+    priority: TICKET_PRIORITY[j.priority] ? j.priority : 'MEDIUM',
+    summary: scrub(j.summary || '').slice(0, 200),
+    tips: (Array.isArray(j.tips) ? j.tips : []).slice(0, 4).map((t) => scrub(t).trim().slice(0, 160)).filter(Boolean),
+    model: r.model, ms: r.ms,
+  };
+}
+
 // ------------------------------------------------------------------ Router
 export function createAiRouter({ ok, ApiError, audit }) {
   const r = express.Router();
@@ -226,6 +262,7 @@ export function createAiRouter({ ok, ApiError, audit }) {
     qa: !!req.user,
     summary: central(req),
     plan_vision: central(req),
+    ticket_triage: hasPerm(req.user, 'equipment.operational'),
   })[f];
 
   // จำกัด 20 คำขอต่อนาทีต่อผู้ใช้ กันเครื่อง GPU ถูกใช้หนักเกิน
