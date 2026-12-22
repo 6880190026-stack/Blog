@@ -130,8 +130,8 @@ if [ "${AI_PROVIDER:-}" = "vertex" ]; then
   cat >> "$ENV_FILE" <<YAML
 AI_AUTH: "gcp"
 AI_BASE_URL: "https://${AI_HOST}/v1/projects/${PROJECT_ID}/locations/${AI_LOCATION}/endpoints/openapi"
-AI_MODEL: "${AI_MODEL:-google/gemini-2.5-flash}"
-AI_VISION_MODEL: "${AI_VISION_MODEL:-${AI_MODEL:-google/gemini-2.5-flash}}"
+AI_MODEL: "${AI_MODEL:-google/gemini-3.5-flash}"
+AI_VISION_MODEL: "${AI_VISION_MODEL:-${AI_MODEL:-google/gemini-3.5-flash}}"
 AI_TIMEOUT_MS: "${AI_TIMEOUT_MS:-60000}"
 YAML
 fi
