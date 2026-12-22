@@ -1356,8 +1356,7 @@ async function aiPage(h) {
   if (!usable.length) { main('<div class="alert bad">บัญชีนี้ไม่มีฟีเจอร์ AI ที่ใช้ได้</div>'); return; }
   const tab = usable.some(([k]) => k === parseHashQuery(h).get('tab')) ? parseHashQuery(h).get('tab') : usable[0][0];
   const head = `<div class="page-h"><h1>ผู้ช่วย AI</h1></div>
-    <p class="note">${s.configured ? `เชื่อมต่อโมเดล <span class="mono">${esc(String(s.model).replace(/^google\//, ''))}</span> ${s.provider === 'vertex' ? 'บน Google Cloud (Vertex AI) ในโปรเจกต์ของระบบ' : 'ภายในกรม'}` : '<b>ยังไม่ได้เชื่อมต่อโมเดล AI</b> (ผู้ดูแลระบบต้องตั้ง AI_BASE_URL และ AI_MODEL)'} ·
-      ระบบตัด IP ชื่อผู้ถือครอง บัญชี License เบอร์โทร และอีเมลออกก่อนส่งให้ AI · ผลจาก AI เป็นฉบับร่าง ต้องตรวจก่อนใช้ทุกครั้ง · ทุกการใช้งานบันทึก Audit</p>
+    ${s.configured ? '' : '<p class="note"><b>ยังไม่ได้เชื่อมต่อโมเดล AI</b> (ผู้ดูแลระบบต้องตั้ง AI_BASE_URL และ AI_MODEL)</p>'}
     <div class="tabs">${usable.map(([k, t]) => `<a class="btnlink ${k === tab ? 'tabon' : ''}" href="#/ai?tab=${k}">${t}</a>`).join('')}</div>`;
   const f = AI_TABS.find(([k]) => k === tab)[2];
   if (f && !s.features[f].enabled) {
@@ -1397,9 +1396,8 @@ function aiMsgHtml(m) {
     ? (meta.verified ? '<span class="ok-t">✓ ตัวเลขตรงกับข้อมูลในระบบ</span>' : `<span class="warn-t">⚠ ตัวเลข ${esc((meta.unknownNumbers || []).join(', '))} ไม่พบในข้อมูลที่ดึงมา ตรวจก่อนใช้</span>`)
     : '';
   const src = meta.toolName ? `ข้อมูลจาก: ${esc(meta.toolName)}` : '';
-  return `<div class="chat-msg ai"><div class="avatar" aria-hidden="true">AI</div><div class="bubble"><div class="txt">${esc(m.content)}</div>
-    ${check || src ? `<div class="chat-meta">${[check, src].filter(Boolean).join(' · ')}</div>` : ''}
-    ${meta.data ? `<details><summary>ข้อมูลที่ระบบส่งให้ AI (ตัดข้อมูลอ่อนไหวแล้ว)</summary><pre class="mono">${esc(JSON.stringify(meta.data, null, 2))}</pre></details>` : ''}</div></div>`;
+  return `<div class="chat-msg ai"><img class="avatar" src="img/ai-avatar.png" alt="" width="34" height="34"><div class="bubble"><div class="txt">${esc(m.content)}</div>
+    ${check || src ? `<div class="chat-meta">${[check, src].filter(Boolean).join(' · ')}</div>` : ''}</div></div>`;
 }
 function aiAsk(head) {
   const msgs = aiChatLoad();
@@ -1414,8 +1412,8 @@ function aiAsk(head) {
   const log = $('aiLog'), input = $('aiQ'), send = $('aiSend');
   const render = (typing = false) => {
     log.innerHTML = msgs.length
-      ? msgs.map(aiMsgHtml).join('') + (typing ? '<div class="chat-msg ai"><div class="avatar" aria-hidden="true">AI</div><div class="bubble typing"><span></span><span></span><span></span></div></div>' : '')
-      : `<div class="chat-empty"><div class="avatar big" aria-hidden="true">AI</div><p>สวัสดีครับ ผมคือผู้ช่วยของระบบ SATS ถามเรื่องครุภัณฑ์ อุปกรณ์ที่ดับ หรือ License ได้เลย</p>
+      ? msgs.map(aiMsgHtml).join('') + (typing ? '<div class="chat-msg ai"><img class="avatar" src="img/ai-avatar.png" alt="" width="34" height="34"><div class="bubble typing"><span></span><span></span><span></span></div></div>' : '')
+      : `<div class="chat-empty"><img class="mascot" src="img/ai-mascot.png" alt="ผู้ช่วย AI ของระบบ SATS" width="150" height="164"><p>สวัสดีครับ ผมคือผู้ช่วยของระบบ SATS ถามเรื่องครุภัณฑ์ อุปกรณ์ที่ดับ หรือ License ได้เลย</p>
           <div class="chips">${AI_SUGGEST.map((t) => `<button type="button" class="chip" data-q="${esc(t)}">${esc(t)}</button>`).join('')}</div></div>`;
     log.scrollTop = log.scrollHeight;
     log.querySelectorAll('[data-q]').forEach((b) => b.addEventListener('click', () => ask(b.dataset.q)));
@@ -1431,7 +1429,7 @@ function aiAsk(head) {
     input.value = ''; grow(); render(true);
     try {
       const d = (await api('/ai/ask', { method: 'POST', body: { question, history } })).data;
-      msgs.push({ role: 'assistant', content: d.answer, meta: { tool: d.tool, toolName: d.toolName, verified: d.verified, unknownNumbers: d.unknownNumbers, data: d.data } });
+      msgs.push({ role: 'assistant', content: d.answer, meta: { tool: d.tool, toolName: d.toolName, verified: d.verified, unknownNumbers: d.unknownNumbers } });
     } catch (e) {
       msgs.push({ role: 'assistant', error: true, content: e?.message || 'เรียกผู้ช่วย AI ไม่สำเร็จ' });
     }

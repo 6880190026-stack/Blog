@@ -161,6 +161,8 @@ if (!process.env.TEST_DATABASE_URL) {
     assert.equal(a.at(-1).detail.feature, 'qa');
     assert.equal(a.at(-1).detail.model, 'gemma-test');
     assert.equal(a.at(-1).username, 'op1');
+    assert.equal(r.body.data.data, undefined, 'ไม่ส่งข้อมูลดิบกลับไปที่หน้าจอ');
+    assert.match(a.at(-1).detail.dataSent, /totalAssets/);
   });
 
   test('AI-02: คำถามนอกเรื่องไม่เรียกข้อมูล และเครื่องมือที่ไม่รู้จักถูกปฏิเสธ', async () => {
@@ -168,7 +170,7 @@ if (!process.env.TEST_DATABASE_URL) {
     const r = await op.call('POST', `${V}/ask`, { question: 'วันนี้อากาศเป็นอย่างไร' });
     assert.equal(r.status, 200);
     assert.equal(r.body.data.tool, 'none');
-    assert.equal(r.body.data.data, null);
+    assert.equal(r.body.data.data, undefined);
   });
 
   test('AI-02: แชทต่อเนื่องส่งบทสนทนาก่อนหน้าให้โมเดล (ตัดข้อมูลอ่อนไหว ไม่เกิน 6 ข้อความ)', async () => {

@@ -390,7 +390,7 @@ ${Object.entries(TOOLS).map(([k, t]) => `- ${k}: ${t.th} · args ${t.args}`).joi
         model = small.model; ms += small.ms;
       } catch { /* ใช้ข้อความแม่แบบ */ }
       await aiAudit(req, 'qa', { target: qClean.slice(0, 80), model, ms, detail: { question: qClean, tool, answer } });
-      return ok(req, res, { answer, tool, args: {}, data: null, verified: true, model });
+      return ok(req, res, { answer, tool, verified: true, model });
     }
     let data;
     try { data = await runTool(req, tool, p.args); } catch (e) { throw new ApiError(400, 'AI_TOOL_FAILED', `ดึงข้อมูลไม่สำเร็จ: ${e.message}`); }
@@ -404,8 +404,9 @@ ${Object.entries(TOOLS).map(([k, t]) => `- ${k}: ${t.th} · args ${t.args}`).joi
     const answer = scrub(ans.text).trim().slice(0, 2000);
     const v = numbersVerified(answer, safe, qClean);
     await aiAudit(req, 'qa', { target: qClean.slice(0, 80), model: ans.model, ms: plan.ms + ans.ms,
-      detail: { question: qClean, tool, args: p.args || {}, answer: answer.slice(0, 1000), verified: v.ok, unknownNumbers: v.unknown } });
-    ok(req, res, { answer, tool, toolName: TOOLS[tool].th, args: p.args || {}, data: safe, verified: v.ok, unknownNumbers: v.unknown, model: ans.model });
+      detail: { question: qClean, tool, args: p.args || {}, answer: answer.slice(0, 1000), verified: v.ok, unknownNumbers: v.unknown, dataSent: ctx.slice(0, 4000) } });
+    // ข้อมูลดิบที่ส่งให้ AI ไม่ส่งกลับไปที่หน้าจอผู้ใช้ เก็บไว้ใน Audit Log (dataSent) ให้ผู้ดูแลตรวจย้อนหลัง
+    ok(req, res, { answer, tool, toolName: TOOLS[tool].th, verified: v.ok, unknownNumbers: v.unknown, model: ans.model });
   }));
 
   // ---------------------------------------------------------------- AI-03

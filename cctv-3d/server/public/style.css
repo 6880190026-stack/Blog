@@ -690,8 +690,8 @@ table.sw td.date, table.sw th.date { white-space: nowrap; }
 .chat-msg .bubble pre { max-height: 260px; overflow: auto; font-size: 12px; }
 .chat-meta { margin-top: 6px; font-size: 12.5px; color: var(--muted); }
 .chat-meta .ok-t { color: var(--on); } .chat-meta .warn-t { color: var(--warn); }
-.chat-wrap .avatar { flex: none; width: 30px; height: 30px; border-radius: 50%; background: var(--primary); color: var(--on-primary); display: grid; place-items: center; font-size: 12px; font-weight: 700; }
-.chat-wrap .avatar.big { width: 52px; height: 52px; font-size: 18px; }
+.chat-wrap .avatar { flex: none; width: 34px; height: 34px; border-radius: 50%; background: #fff; border: 1px solid var(--line); object-fit: contain; padding: 2px; }
+.chat-wrap .mascot { width: 150px; height: auto; filter: drop-shadow(0 6px 10px rgba(0,0,0,.15)); }
 .chat-empty { margin: auto; text-align: center; color: var(--muted); display: grid; gap: 10px; justify-items: center; max-width: 560px; }
 .chat-empty .chips { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
 .chat-empty .chip { border-radius: 999px; font-size: 14px; }
