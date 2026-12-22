@@ -19,12 +19,14 @@ if (!process.env.TEST_DATABASE_URL) {
   process.env.MFA_REQUIRED_ROLES = '';
 
   const seen = [];
+  const hooks = [];
   const mock = { plan: { tool: 'tickets', args: {} } };
   const ai = http.createServer((req, res) => {
     let b = '';
     req.on('data', (c) => { b += c; });
     req.on('end', () => {
       const body = JSON.parse(b);
+      if (req.url === '/hook') { hooks.push(body); res.end('{}'); return; }
       seen.push(b);
       const sys = String(body.messages?.[0]?.content || '');
       const last = String(body.messages?.at(-1)?.content || '');
@@ -39,6 +41,7 @@ if (!process.env.TEST_DATABASE_URL) {
   await new Promise((r) => ai.listen(0, '127.0.0.1', r));
   process.env.AI_BASE_URL = `http://127.0.0.1:${ai.address().port}/v1`;
   process.env.AI_MODEL = 'gemini-test';
+  process.env.TICKET_NOTIFY_WEBHOOK = `http://127.0.0.1:${ai.address().port}/hook`;
 
   const { pool, migrate } = await import('../src/db.js');
   const { store } = await import('../src/storage.js');
@@ -224,6 +227,24 @@ if (!process.env.TEST_DATABASE_URL) {
     assert.equal(r.body.data.tool, 'tickets');
     assert.match(r.body.data.answer, /มีเรื่องค้าง 3 เรื่อง/);
     assert.equal(r.body.data.verified, true);
+  });
+
+  test('แจ้งเตือน Central Admin: ฟีดใบแจ้งใหม่ (เฉพาะ Central Admin) และ webhook ไม่มีชื่อ/เบอร์ผู้แจ้ง', async () => {
+    const since = new Date(Date.now() - 60000).toISOString();
+    const r = await admin.call('GET', `${V}/tickets/alerts?since=${encodeURIComponent(since)}`);
+    assert.equal(r.status, 200);
+    assert.ok(r.body.data.length >= 4);
+    assert.ok(r.body.meta.now);
+    assert.ok(r.body.data[0].ticketNo && r.body.data[0].priorityName);
+    assert.equal((await admin.call('GET', `${V}/tickets/alerts?since=${encodeURIComponent(r.body.meta.now)}`)).body.data.length, 0);
+    assert.equal((await op.call('GET', `${V}/tickets/alerts`)).status, 403, 'operator ไม่ใช่ Central Admin');
+    assert.equal((await cmiOp.call('GET', `${V}/tickets/alerts`)).status, 403);
+    await new Promise((res) => setTimeout(res, 200));
+    assert.ok(hooks.length >= 4, 'ส่ง webhook ทุกใบแจ้งใหม่');
+    const text = hooks.map((h) => h.text).join('\n');
+    assert.match(text, /ใบแจ้งปัญหาเครื่องใหม่ SR-/);
+    assert.match(text, /#\/tickets\//);
+    assert.doesNotMatch(text, /สมชาย|081-234-5678|ฝ่ายบริหารทั่วไป/, 'ไม่ส่งข้อมูลผู้แจ้งออกนอกระบบ');
   });
 
   test('ออกรหัส QR ใหม่: สติกเกอร์เดิมใช้ไม่ได้ทันที (เฉพาะผู้ดูแลทะเบียน)', async () => {

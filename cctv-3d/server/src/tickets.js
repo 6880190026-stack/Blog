@@ -18,6 +18,7 @@ import express from 'express';
 import QRCode from 'qrcode';
 import { q, tx } from './db.js';
 import { hasPerm } from './auth.js';
+import { isCentralAdmin } from './changes.js';
 import { scrub, aiConfigured, aiFeatureEnabled, triageTicket, TICKET_CATEGORIES, TICKET_PRIORITY } from './ai.js';
 
 export const TICKET_STATUS = { NEW: 'รอรับเรื่อง', ASSIGNED: 'รับเรื่องแล้ว', IN_PROGRESS: 'กำลังดำเนินการ', WAITING: 'รออะไหล่/รอผู้ใช้', RESOLVED: 'แก้ไขแล้ว', CLOSED: 'ปิดงาน', CANCELLED: 'ยกเลิก' };
@@ -104,6 +105,23 @@ async function tryTriage(input, ms = 20000) {
   } catch { return null; } finally { clearTimeout(timer); }
 }
 
+/** แจ้ง Central Admin ผ่าน webhook (ทางเลือก · ตั้ง TICKET_NOTIFY_WEBHOOK เช่น Google Chat / Slack incoming webhook)
+ *  ส่งเฉพาะเลขที่ ความเร่งด่วน หมวด เครื่อง สถานที่ และอาการแบบตัดข้อมูลอ่อนไหว ไม่ส่งชื่อ/เบอร์ผู้แจ้ง · ไม่รอผล ไม่ทำให้การแจ้งล้ม */
+export function notifyNewTicket(req, t, e) {
+  const url = process.env.TICKET_NOTIFY_WEBHOOK;
+  if (!url || !/^(https:\/\/|http:\/\/127\.0\.0\.1[:/])/.test(url)) return; // https เท่านั้น (127.0.0.1 ไว้ทดสอบ)
+  const link = `${req.protocol}://${req.get('host')}/#/tickets/${t.ticket_id}`;
+  const text = [`🛠 ใบแจ้งปัญหาเครื่องใหม่ ${t.ticket_no} · ${TICKET_PRIORITY[t.priority]}`,
+    `${TICKET_CATEGORIES[t.category]}${e ? ` · ${e.asset_tag} ${e.equipment_name || ''}` : ''}${e?.location_name ? ` · ${e.location_name}` : ''}${e?.province_name ? ` (${e.province_name})` : ''}`,
+    `อาการ: ${scrub(t.symptom).replace(/\s+/g, ' ').slice(0, 120)}`, `ช่องทาง: ${CHANNEL_TH[t.channel]} · เปิดดู: ${link}`].join('\n');
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 5000);
+  fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }), signal: ctl.signal })
+    .then((r) => { if (!r.ok) console.warn(`แจ้งเตือน webhook ไม่สำเร็จ HTTP ${r.status}`); })
+    .catch((er) => console.warn(`แจ้งเตือน webhook ไม่สำเร็จ: ${er.message}`))
+    .finally(() => clearTimeout(timer));
+}
+
 function readForm(b, ApiError, { requireName = true } = {}) {
   const errors = [];
   const name = s(b.reporterName), phone = s(b.reporterPhone), unit = s(b.reporterUnit), symptom = s(b.symptom);
@@ -167,6 +185,7 @@ export function createPublicTicketRouter({ ok, ApiError, audit }) {
       }
       return t;
     });
+    notifyNewTicket(req, row, e);
     ok(req, res, { ticketNo: row.ticket_no, statusToken: row.public_token, status: row.status, statusName: TICKET_STATUS[row.status],
       categoryName: TICKET_CATEGORIES[row.category], tips: ai?.tips || [] }, 201);
   });
@@ -220,6 +239,17 @@ export function createTicketRouter({ ok, ApiError, audit, inScope }) {
     let urgentOpen = 0;
     for (const x of rows) { byStatus[x.status] += x.n; if (OPEN.includes(x.status) && ['HIGH', 'CRITICAL'].includes(x.priority)) urgentOpen += x.n; }
     ok(req, res, { byStatus, open: OPEN.reduce((a, k) => a + byStatus[k], 0), newCount: byStatus.NEW, urgentOpen });
+  });
+
+  /** ฟีดแจ้งเตือนของ Central Admin: ใบแจ้งที่เข้ามาหลังเวลาที่ระบุ (หน้าเว็บถามทุก 30 วินาที) */
+  r.get('/alerts', read, async (req, res) => {
+    if (!isCentralAdmin(req.user)) throw new ApiError(403, 'FORBIDDEN', 'แจ้งเตือนใบแจ้งใหม่สำหรับ Central Admin');
+    const since = new Date(String(req.query.since || ''));
+    const from = Number.isNaN(since.getTime()) ? new Date(Date.now() - 3600000) : since;
+    const rows = (await q(`${SELECT} WHERE t.created_at > $1 ORDER BY t.created_at DESC LIMIT 20`, [from])).rows;
+    ok(req, res, rows.map((t) => ({ ticketId: t.ticket_id, ticketNo: t.ticket_no, priority: t.priority, priorityName: TICKET_PRIORITY[t.priority],
+      categoryName: TICKET_CATEGORIES[t.category], channelName: CHANNEL_TH[t.channel], assetTag: t.asset_tag || t.asset_tag_text,
+      locationName: t.location_name, provinceName: t.province_name, createdAt: t.created_at })), 200, { now: new Date() });
   });
 
   /** หาเครื่องจากเลขครุภัณฑ์ หรือจาก QR ที่สแกน (ตามสิทธิ์จังหวัด) */
@@ -296,6 +326,7 @@ export function createTicketRouter({ ok, ApiError, audit, inScope }) {
       if (ai) await audit(c, req, { action: 'AI_SUGGEST', entity: 'AI', target: `วิเคราะห์ใบแจ้งปัญหาเครื่อง · ${no}`, detail: { feature: 'ticket_triage', model: ai.model, ms: ai.ms } });
       return getOne(c, req, t.ticket_id);
     });
+    notifyNewTicket(req, row, e);
     ok(req, res, toApi(row), 201);
   });
 

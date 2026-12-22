@@ -1569,6 +1569,57 @@ function tkTabs(active) {
   return `<div class="tabs">${[['queue', '#/tickets', 'คิวงาน'], ['new', '#/tickets/new', '+ รับแจ้ง (โทรศัพท์/walk-in)'], ['stickers', '#/tickets/stickers', 'พิมพ์สติกเกอร์ QR']]
     .map(([k, href, t]) => `<a class="btnlink ${k === active ? 'tabon' : ''}" href="${href}">${t}</a>`).join('')}</div>`;
 }
+// ------------------------------------------------------------------ แจ้งเตือนใบแจ้งใหม่ถึง Central Admin
+// ถามเซิร์ฟเวอร์ทุก 30 วินาทีขณะเปิดระบบอยู่ · มีเรื่องใหม่ = กล่องแจ้งเตือนมุมขวาบน + แจ้งเตือนเดสก์ท็อป (ถ้าอนุญาต) + ตัวเลขที่เมนู
+const TK_ALERT_KEY = 'sats.tkAlertSince';
+const tkAlert = { timer: null, user: null };
+function startTicketAlerts() {
+  const me = H.me();
+  if (tkAlert.timer && tkAlert.user === me.id) return;
+  clearInterval(tkAlert.timer);
+  tkAlert.user = me.id;
+  const key = `${TK_ALERT_KEY}.${me.id}`;
+  let since = null;
+  try { since = localStorage.getItem(key); } catch { /* ไม่มีที่เก็บก็ใช้เวลาปัจจุบัน */ }
+  if (!since) since = new Date().toISOString();
+  const tick = async () => {
+    if (!H.me() || H.me().id !== tkAlert.user) { clearInterval(tkAlert.timer); tkAlert.timer = null; return; }
+    try {
+      const r = await api(`/tickets/alerts?since=${encodeURIComponent(since)}`);
+      since = r.meta.now || new Date().toISOString();
+      try { localStorage.setItem(key, since); } catch { /* ข้าม */ }
+      if (r.data.length) {
+        showTicketToast(r.data);
+        api('/tickets/stats').then((x) => { const b = $('navTk'); if (b) { b.textContent = x.data.newCount; b.hidden = !x.data.newCount; } }).catch(() => {});
+      }
+    } catch { /* ออฟไลน์ชั่วคราว ลองรอบหน้า */ }
+  };
+  tick();
+  tkAlert.timer = setInterval(tick, 30000);
+}
+function showTicketToast(items) {
+  let box = $('tkToasts');
+  if (!box) { box = document.createElement('div'); box.id = 'tkToasts'; box.setAttribute('aria-live', 'assertive'); document.body.appendChild(box); }
+  const urgent = items.some((t) => ['HIGH', 'CRITICAL'].includes(t.priority));
+  const el = document.createElement('div');
+  el.className = `tk-toast ${urgent ? 'urgent' : ''}`;
+  el.innerHTML = `<button type="button" class="x" aria-label="ปิด">×</button><b>🛠 ใบแจ้งปัญหาเครื่องใหม่ ${items.length} เรื่อง</b>
+    ${items.slice(0, 3).map((t) => `<a href="#/tickets/${t.ticketId}"><span class="badge ${TK_PRI[t.priority] || ''}">${esc(t.priorityName)}</span> ${esc(t.ticketNo)} · ${esc(t.categoryName)}
+      <span class="note">${esc(t.assetTag || 'ไม่ระบุเครื่อง')}${t.locationName ? ` · ${esc(t.locationName)}` : ''}${t.provinceName ? ` · ${esc(t.provinceName)}` : ''}</span></a>`).join('')}
+    ${items.length > 3 ? `<a href="#/tickets?status=NEW">ดูทั้งหมด ›</a>` : ''}`;
+  el.querySelector('.x').addEventListener('click', () => el.remove());
+  el.querySelectorAll('a').forEach((a) => a.addEventListener('click', () => el.remove()));
+  box.prepend(el);
+  setTimeout(() => el.remove(), urgent ? 120000 : 30000);
+  try {
+    if ('Notification' in window && Notification.permission === 'granted' && document.visibilityState !== 'visible') {
+      const t = items[0];
+      const n = new Notification(`SATS · ใบแจ้งปัญหาเครื่องใหม่ ${items.length} เรื่อง`, { body: `${t.ticketNo} · ${t.priorityName} · ${t.categoryName} · ${t.assetTag || ''}`, icon: 'img/treasury-logo.png', tag: 'sats-ticket' });
+      n.onclick = () => { window.focus(); location.hash = items.length === 1 ? `#/tickets/${t.ticketId}` : '#/tickets?status=NEW'; n.close(); };
+    }
+  } catch { /* เบราว์เซอร์ไม่รองรับ */ }
+}
+
 async function ticketList(h) {
   setNav('tk');
   const qs = parseHashQuery(h);
@@ -1582,6 +1633,7 @@ async function ticketList(h) {
       ${chip('WAITING', 'รออะไหล่/ผู้ใช้', st.WAITING)}${chip('RESOLVED', 'แก้ไขแล้ว', st.RESOLVED)}${chip('CLOSED', 'ปิดงาน', st.CLOSED)}</div>
     <form id="tkF" class="airow"><input id="tkQ" value="${esc(term)}" placeholder="ค้นหาเลขที่ใบแจ้ง เลขครุภัณฑ์ ชื่อผู้แจ้ง อาการ" style="flex:1;min-width:220px">
       ${meta.canHandle ? `<label><input type="checkbox" id="tkMine" ${mine ? 'checked' : ''}> เฉพาะงานของฉัน</label>` : ''}<button type="submit">ค้นหา</button></form>
+    ${isCentral() && 'Notification' in window && Notification.permission === 'default' ? '<div class="alert">รับแจ้งเตือนบนเดสก์ท็อปเมื่อมีใบแจ้งใหม่ แม้เปิดหน้าอื่นอยู่ <button type="button" id="tkNotif">เปิดการแจ้งเตือน</button></div>' : ''}
     ${stats.data.urgentOpen ? `<div class="alert bad">มีเรื่องเร่งด่วน/วิกฤตค้างอยู่ ${stats.data.urgentOpen} เรื่อง</div>` : ''}
     ${list.data.length ? `<div class="tblwrap"><table class="grid"><thead><tr><th>เลขที่</th><th>สถานะ</th><th>ความเร่งด่วน</th><th>เครื่อง</th><th>อาการ</th><th>ผู้แจ้ง</th><th>ช่องทาง</th><th>ผู้รับผิดชอบ</th><th>เวลาแจ้ง</th></tr></thead><tbody>
       ${list.data.map((t) => `<tr class="click" data-href="#/tickets/${t.ticketId}"><td><a href="#/tickets/${t.ticketId}">${esc(t.ticketNo)}</a></td><td>${tkBadge(t)}</td><td>${tkPri(t)}</td>
@@ -1594,6 +1646,7 @@ async function ticketList(h) {
     location.hash = `#/tickets?${new URLSearchParams({ status, q: $('tkQ').value.trim(), ...($('tkMine')?.checked ? { mine: '1' } : {}) })}`;
   });
   $('tkMine')?.addEventListener('change', () => $('tkF').requestSubmit());
+  $('tkNotif')?.addEventListener('click', async () => { try { await Notification.requestPermission(); } catch { /* ข้าม */ } route(location.hash, true); });
   document.querySelectorAll('#assetMain tr.click').forEach((tr) => tr.addEventListener('click', (ev) => { if (ev.target.tagName !== 'A') location.hash = tr.dataset.href; }));
 }
 
@@ -1838,6 +1891,7 @@ function renderNav() {
     aiLink.hidden = true;
     api('/ai/status').then((r) => { aiLink.hidden = !(r.data.canManage || Object.values(r.data.features).some((f) => f.enabled && f.allowed)); }).catch(() => {});
   }
+  if (isCentral()) startTicketAlerts();
   api('/tickets/stats').then((r) => { const b = $('navTk'); if (b) { b.textContent = r.data.newCount; b.hidden = !r.data.newCount; } }).catch(() => {});
   api('/change-requests?status=PENDING&limit=1').then((r) => { const b = $('navChg'); if (b) { b.textContent = r.meta.pending; b.hidden = !r.meta.pending; } }).catch(() => {});
   api('/software/expiry?limit=1').then((r) => { const b = $('navSw'), n = r.data.expired + r.data.d30; if (b) { b.textContent = n; b.hidden = !n; } }).catch(() => {});

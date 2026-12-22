@@ -714,3 +714,9 @@ ul.timeline li { position: relative; } ul.timeline li::before { content: ''; pos
 .sticker .qr svg { width: 96px; height: 96px; display: block; } .sticker .txt { min-width: 0; }
 .sticker .h { font-weight: 700; font-size: 13px; color: #1f0685; } .sticker .tag { font-weight: 700; word-break: break-all; }
 .sticker .sm { font-size: 11px; color: #555; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#tkToasts { position: fixed; top: 70px; right: 16px; z-index: 9999; display: grid; gap: 8px; width: min(380px, calc(100vw - 32px)); }
+.tk-toast { position: relative; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-left: 4px solid var(--primary); border-radius: 10px; padding: 10px 34px 10px 12px; box-shadow: 0 8px 24px rgba(0,0,0,.18); display: grid; gap: 6px; }
+.tk-toast.urgent { border-left-color: var(--off); }
+.tk-toast a { display: block; text-decoration: none; color: inherit; padding: 4px 6px; border-radius: 6px; } .tk-toast a:hover { background: var(--panel-2); }
+.tk-toast .note { display: block; }
+.tk-toast .x { position: absolute; top: 4px; right: 6px; border: 0; background: none; font-size: 18px; color: var(--muted); cursor: pointer; }
