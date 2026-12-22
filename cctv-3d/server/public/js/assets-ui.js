@@ -1566,7 +1566,8 @@ const tkMeta = async () => (tkMetaCache ||= (await api('/tickets/meta')).data);
 const tkBadge = (t) => `<span class="badge ${TK_BADGE[t.status] || ''}">${esc(t.statusName)}</span>`;
 const tkPri = (t) => `<span class="badge ${TK_PRI[t.priority] || ''}">${esc(t.priorityName)}</span>`;
 function tkTabs(active) {
-  return `<div class="tabs">${[['queue', '#/tickets', 'คิวงาน'], ['new', '#/tickets/new', '+ รับแจ้ง (โทรศัพท์/walk-in)'], ['stickers', '#/tickets/stickers', 'พิมพ์สติกเกอร์ QR']]
+  return `<div class="tabs">${[['queue', '#/tickets', 'คิวงาน'], ['new', '#/tickets/new', '+ รับแจ้ง (โทรศัพท์/walk-in)'], ['stickers', '#/tickets/stickers', 'พิมพ์สติกเกอร์ QR'],
+    ...(isCentral() ? [['staff', '#/tickets/staff', 'ผู้ใช้เครื่อง (พอร์ทัล)']] : [])]
     .map(([k, href, t]) => `<a class="btnlink ${k === active ? 'tabon' : ''}" href="${href}">${t}</a>`).join('')}</div>`;
 }
 // ------------------------------------------------------------------ แจ้งเตือนใบแจ้งใหม่ถึง Central Admin
@@ -1781,6 +1782,37 @@ async function ticketDetail(id) {
   });
 }
 
+async function staffPortalAdmin(h) {
+  setNav('tk');
+  if (!isCentral()) { main('<div class="alert bad">เฉพาะ Central Admin</div>'); return; }
+  const term = parseHashQuery(h).get('q') || '';
+  const r = await api(`/staff?${new URLSearchParams({ q: term })}`);
+  const portal = `${location.origin}${location.pathname.replace(/[^/]*$/, '')}me.html`;
+  main(`<div class="page-h"><h1>แจ้งปัญหาเครื่อง</h1></div>${tkTabs('staff')}
+    <div class="cmp-card ${r.meta.smsEnabled ? 'ok' : 'warn'}"><b>พอร์ทัลผู้ใช้เครื่อง:</b> <a href="${esc(portal)}" target="_blank" rel="noopener">${esc(portal)}</a>
+      <div class="note">เจ้าหน้าที่เข้าด้วยรหัสพนักงาน + OTP ทาง SMS แล้วเห็นเครื่องและ License ที่ลงทะเบียนในชื่อตัวเอง แจ้งปัญหาและติดตามเรื่องได้
+        ${r.meta.smsEnabled ? '' : '<br><b>ยังไม่ได้ตั้งค่าบริการ SMS</b> พอร์ทัลจะแจ้งว่า "ยังไม่เปิดใช้งาน" จนกว่าผู้ดูแลระบบตั้งค่า SMS_PROVIDER'}</div></div>
+    <form id="sfImp" class="airow"><b>นำเข้ารายชื่อ</b><input type="file" id="sfFile" accept=".xlsx" required><button type="submit">นำเข้า</button>
+      <span class="note">คอลัมน์: รหัสพนักงาน · ชื่อ-สกุล · เบอร์มือถือ · หน่วยงาน · จังหวัด (ปรับปรุงตามรหัสพนักงาน · แถวผิดแถวเดียวไม่บันทึกทั้งไฟล์)</span></form><div id="sfOut"></div>
+    <form id="sfF" class="airow"><input id="sfQ" value="${esc(term)}" placeholder="ค้นหารหัส ชื่อ หน่วยงาน" style="flex:1;min-width:220px"><button type="submit">ค้นหา</button></form>
+    <p class="note">${r.meta.count} คน · "เครื่อง" คือจำนวนเครื่องที่จับคู่ได้จากชื่อผู้ถือครองหรือเบอร์โทรในทะเบียน License · 0 = ชื่อในทะเบียนสะกดไม่ตรง ให้แก้ที่ทะเบียน License</p>
+    ${r.data.length ? `<div class="tblwrap"><table class="grid"><thead><tr><th>รหัส</th><th>ชื่อ-สกุล</th><th>มือถือ</th><th>หน่วยงาน</th><th>จังหวัด</th><th>เครื่อง</th><th>เข้าล่าสุด</th><th>สถานะ</th></tr></thead><tbody>
+      ${r.data.map((x) => `<tr><td>${esc(x.employeeCode)}</td><td>${esc(x.fullName)}</td><td class="mono">${esc(x.phone)}</td><td>${esc(x.unit || '')}</td><td>${esc(x.provinceName || '')}</td>
+        <td>${x.devices ? x.devices : '<span class="badge op-WARNING">0</span>'}</td><td>${x.lastLoginAt ? fmtDT(x.lastLoginAt) : '–'}</td>
+        <td><button type="button" data-sf="${esc(x.staffId)}" data-on="${x.active ? '0' : '1'}">${x.active ? 'ใช้งาน · ปิด' : 'ปิดอยู่ · เปิด'}</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="note">ยังไม่มีรายชื่อ นำเข้าจากไฟล์ Excel ด้านบน</div>'}`);
+  $('sfF').addEventListener('submit', (ev) => { ev.preventDefault(); location.hash = `#/tickets/staff?${new URLSearchParams({ q: $('sfQ').value.trim() })}`; });
+  $('sfImp').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const fd = new FormData(); fd.append('file', $('sfFile').files[0]);
+    $('sfOut').innerHTML = '<div class="note">กำลังนำเข้า…</div>';
+    try { const x = (await api('/staff/import', { method: 'POST', form: fd })).data; flash(`นำเข้า ${x.total} คน (ใหม่ ${x.inserted} · ปรับปรุง ${x.updated})`); route(location.hash, true); }
+    catch (e) { $('sfOut').innerHTML = errorBox(e); }
+  });
+  document.querySelectorAll('[data-sf]').forEach((b) => b.addEventListener('click', async () => {
+    try { await api(`/staff/${b.dataset.sf}`, { method: 'PATCH', body: { active: b.dataset.on === '1' } }); route(location.hash, true); } catch (e) { flash(e.message, 'bad'); }
+  }));
+}
+
 async function ticketStickers() {
   setNav('tk');
   const meta = await tkMeta();
@@ -1858,6 +1890,7 @@ async function renderRoute(h, force = false) {
     else if (/^#\/ai(\?|$)/.test(h)) await aiPage(h);
     else if (/^#\/tickets\/new/.test(h)) await ticketNew(h);
     else if (/^#\/tickets\/stickers/.test(h)) await ticketStickers(h);
+    else if (/^#\/tickets\/staff/.test(h)) await staffPortalAdmin(h);
     else if ((m = h.match(new RegExp(`^#/tickets/(${UUID_RE})$`)))) await ticketDetail(m[1]);
     else if (/^#\/tickets/.test(h)) await ticketList(h);
     else if (/^#\/audit/.test(h)) {

@@ -135,6 +135,19 @@ AI_VISION_MODEL: "${AI_VISION_MODEL:-${AI_MODEL:-google/gemini-3.5-flash}}"
 AI_TIMEOUT_MS: "${AI_TIMEOUT_MS:-60000}"
 YAML
 fi
+# SMS สำหรับ OTP ของพอร์ทัลผู้ใช้เครื่อง (ทางเลือก): SMS_PROVIDER=thaibulksms + secret ${SERVICE}-sms-api-key / ${SERVICE}-sms-api-secret
+SMS_SECRETS=""
+if [ "${SMS_PROVIDER:-}" = "thaibulksms" ]; then
+  for sec in sms-api-key sms-api-secret; do
+    gc secrets describe "${SERVICE}-${sec}" >/dev/null 2>&1 || { echo "ยังไม่มี secret ${SERVICE}-${sec} (สร้างด้วย gcloud secrets create ก่อน)"; exit 1; }
+    gc secrets add-iam-policy-binding "${SERVICE}-${sec}" --member="serviceAccount:$SA" --role=roles/secretmanager.secretAccessor >/dev/null
+  done
+  SMS_SECRETS=",SMS_API_KEY=${SERVICE}-sms-api-key:latest,SMS_API_SECRET=${SERVICE}-sms-api-secret:latest"
+  cat >> "$ENV_FILE" <<YAML
+SMS_PROVIDER: "thaibulksms"
+SMS_SENDER: "${SMS_SENDER:-}"
+YAML
+fi
 NET_ARGS=()
 if [ -n "${VPC_NETWORK:-}" ]; then
   NET_ARGS=(--network="$VPC_NETWORK" --subnet="${VPC_SUBNET:?ตั้ง VPC_SUBNET ด้วย}" --vpc-egress=private-ranges-only)
@@ -142,7 +155,7 @@ fi
 gc run deploy "$SERVICE" --region="$REGION" --image="${REPO}/app:${TAG}" \
   --service-account="$SA" --add-cloudsql-instances="$CONN" \
   --env-vars-file="$ENV_FILE" \
-  --set-secrets="DATABASE_URL=${SERVICE}-database-url:latest,ADMIN_PASSWORD=${SERVICE}-admin-password:latest" \
+  --set-secrets="DATABASE_URL=${SERVICE}-database-url:latest,ADMIN_PASSWORD=${SERVICE}-admin-password:latest${SMS_SECRETS}" \
   --cpu=1 --memory=1Gi --min-instances=0 --max-instances=4 --concurrency=80 --timeout=300 \
   --update-labels="commit=${COMMIT}" \
   --allow-unauthenticated "${NET_ARGS[@]}"

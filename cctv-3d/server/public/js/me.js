@@ -1,0 +1,104 @@
+// พอร์ทัลผู้ใช้เครื่อง: รหัสพนักงาน + OTP → เครื่องของฉัน · License · แจ้งปัญหา · เรื่องที่แจ้ง
+const app = document.getElementById('app');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = (d) => (d ? new Date(d).toLocaleDateString('th-TH', { dateStyle: 'medium' }) : '-');
+const fmtT = (d) => (d ? new Date(d).toLocaleString('th-TH', { hour12: false, dateStyle: 'medium', timeStyle: 'short' }) : '-');
+const API = 'api/v1/public/staff';
+async function call(path, body) {
+  const res = await fetch(`${API}${path}`, body ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'cctv3d' }, body: JSON.stringify(body) } : {});
+  const j = await res.json().catch(() => null);
+  if (!res.ok) { const e = new Error(j?.error?.message || 'ระบบขัดข้อง กรุณาลองใหม่'); e.status = res.status; throw e; }
+  return j.data;
+}
+const outBtn = document.getElementById('out');
+outBtn.addEventListener('click', async () => { try { await call('/logout', {}); } catch { /* ข้าม */ } outBtn.hidden = true; loginPage(); });
+
+async function loginPage(msg = '') {
+  let st;
+  try { st = await call('/status'); } catch { st = { enabled: false }; }
+  if (!st.enabled) { app.innerHTML = '<section class="card warnbox"><h2>ยังไม่เปิดใช้งาน</h2><p>ระบบเข้าใช้ด้วย OTP ยังไม่เปิด ติดต่อผู้ดูแลระบบ หรือสแกน QR ที่เครื่องเพื่อแจ้งปัญหา</p></section>'; return; }
+  app.innerHTML = `<form id="f1" class="card" style="display:grid;gap:12px"><h2>เข้าสู่ระบบ</h2>
+      ${msg ? `<div class="muted">${esc(msg)}</div>` : ''}
+      <label>รหัสพนักงาน<input id="code" autocomplete="username" maxlength="30" required></label>
+      <div id="err" class="err" role="alert"></div><button type="submit" class="primary">ขอรหัส OTP ทาง SMS</button></form>`;
+  const code = document.getElementById('code');
+  code.focus();
+  document.getElementById('f1').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const btn = ev.submitter; btn.disabled = true;
+    try { const d = await call('/otp', { employeeCode: code.value.trim() }); otpPage(code.value.trim(), d.message); }
+    catch (e) { document.getElementById('err').textContent = e.message; btn.disabled = false; }
+  });
+}
+function otpPage(code, message) {
+  app.innerHTML = `<form id="f2" class="card" style="display:grid;gap:12px"><h2>กรอกรหัส OTP</h2><div class="muted">${esc(message)}</div>
+      <label>รหัส 6 หลัก<input id="otp" class="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="\\d{6}" required></label>
+      <div id="err" class="err" role="alert"></div><button type="submit" class="primary">เข้าสู่ระบบ</button>
+      <button type="button" id="back">เปลี่ยนรหัสพนักงาน / ขอ OTP ใหม่</button></form>`;
+  const otp = document.getElementById('otp');
+  otp.focus();
+  document.getElementById('back').addEventListener('click', () => loginPage());
+  document.getElementById('f2').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const btn = ev.submitter; btn.disabled = true;
+    try { await call('/verify', { employeeCode: code, otp: otp.value.trim() }); home('devices'); }
+    catch (e) { document.getElementById('err').textContent = e.message; btn.disabled = false; otp.select(); }
+  });
+}
+
+const EXP = { EXPIRED: ['bad', 'หมดอายุแล้ว'], SOON: ['warn', 'ใกล้หมดอายุ'], OK: ['ok', 'ใช้งานได้'], NONE: ['', 'ไม่มีวันหมดอายุ'] };
+const ST = { NEW: 'bad', ASSIGNED: 'warn', IN_PROGRESS: 'warn', WAITING: 'warn', RESOLVED: 'ok', CLOSED: 'ok', CANCELLED: '' };
+async function home(tab = 'devices', preset = null, first = false) {
+  let d;
+  try { d = await call('/me'); } catch (e) { if (e.status === 401) { outBtn.hidden = true; loginPage(first ? '' : 'กรุณาเข้าสู่ระบบอีกครั้ง'); return; } app.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  outBtn.hidden = false;
+  const tabs = [['devices', `เครื่องของฉัน (${d.devices.length})`], ['licenses', `License (${d.licenses.length})`], ['report', 'แจ้งปัญหา'], ['tickets', `เรื่องที่แจ้ง (${d.tickets.length})`]];
+  const body = {
+    devices: () => (d.devices.length ? `<div class="list">${d.devices.map((x) => `<section class="card item"><div class="row"><span class="eq-tag">${esc(x.assetTag)}</span>
+        ${x.openTickets ? `<span class="pill warn">มีเรื่องแจ้งอยู่ ${x.openTickets}</span>` : ''}</div>
+        <div>${esc(x.equipmentName || x.typeName || '')}</div><div class="muted">${esc([x.locationName, x.provinceName].filter(Boolean).join(' · '))}</div>
+        <div><button type="button" data-report="${esc(x.equipmentId)}">แจ้งปัญหาเครื่องนี้</button></div></section>`).join('')}</div>`
+      : '<section class="card"><p>ยังไม่พบเครื่องที่ลงทะเบียนในชื่อของคุณ</p><p class="muted">ระบบจับคู่จากชื่อผู้ถือครองในทะเบียน License ถ้าข้อมูลไม่ถูกต้อง แจ้งผู้ดูแลระบบ หรือใช้แท็บ แจ้งปัญหา โดยระบุเลขครุภัณฑ์เอง</p></section>'),
+    licenses: () => (d.licenses.length ? `<div class="list">${d.licenses.map((x) => `<section class="card item"><div class="row"><b>${esc(x.productName)}</b> <span class="pill ${EXP[x.expiry][0]}">${EXP[x.expiry][1]}</span></div>
+        <div class="muted">${esc(x.vendor || '')}${x.category ? ` · ${esc(x.category)}` : ''}${x.assetTag ? ` · เครื่อง ${esc(x.assetTag)}` : ''}</div>
+        <div class="muted">ติดตั้ง ${fmt(x.installedOn)}${x.expiresOn ? ` · หมดอายุ ${fmt(x.expiresOn)}` : ''}</div></section>`).join('')}</div>`
+      : '<section class="card"><p>ยังไม่พบ License ในชื่อของคุณ</p></section>'),
+    report: () => `<form id="rf" class="card" style="display:grid;gap:12px"><h2>แจ้งปัญหาเครื่อง</h2>
+        <label>เครื่อง<select id="eq">${d.devices.map((x) => `<option value="${esc(x.equipmentId)}" ${x.equipmentId === preset ? 'selected' : ''}>${esc(x.assetTag)} · ${esc(x.equipmentName || '')}</option>`).join('')}<option value="">เครื่องอื่น (ระบุเลขครุภัณฑ์)</option></select></label>
+        <label id="tagL" hidden>เลขครุภัณฑ์ (ถ้าทราบ)<input id="tag" maxlength="60"></label>
+        <label>หมวด<select id="cat"><option value="">ไม่แน่ใจ</option>${Object.entries(d.categories).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select></label>
+        <label>อาการ<textarea id="sym" rows="4" maxlength="2000" required placeholder="เช่น เปิดเครื่องไม่ติด ไฟไม่ขึ้น ตั้งแต่เช้า"></textarea></label>
+        <label>เบอร์ติดต่อกลับ<input id="ph" maxlength="40" inputmode="tel" placeholder="เว้นว่าง = ใช้เบอร์มือถือที่ลงทะเบียน ${esc(d.profile.phoneHint)}"></label>
+        <div id="err" class="err" role="alert"></div><button type="submit" class="primary">ส่งแจ้งปัญหา</button></form>`,
+    tickets: () => (d.tickets.length ? `<div class="list">${d.tickets.map((t) => `<section class="card item"><div class="row"><b>${esc(t.ticketNo)}</b> <span class="pill ${ST[t.status] || ''}">${esc(t.statusName)}</span></div>
+        <div>${esc(t.symptom.slice(0, 140))}${t.symptom.length > 140 ? '…' : ''}</div>
+        <div class="muted">${esc(t.assetTag || 'ไม่ระบุเครื่อง')} · ${esc(t.categoryName)} · แจ้งเมื่อ ${fmtT(t.createdAt)}</div>
+        ${t.resolution ? `<div><b>วิธีแก้ไข:</b> ${esc(t.resolution)}</div>` : ''}<div><a href="report.html?s=${encodeURIComponent(t.statusToken)}">ดูความคืบหน้า ›</a></div></section>`).join('')}</div>`
+      : '<section class="card"><p>ยังไม่มีเรื่องที่แจ้ง</p></section>'),
+  };
+  app.innerHTML = `<section class="card"><div class="muted">สวัสดี</div><h2 style="margin:0">${esc(d.profile.fullName)}</h2><div class="muted">${esc(d.profile.unit || '')} · รหัส ${esc(d.profile.employeeCode)}</div></section>
+    <div class="tabs" role="tablist">${tabs.map(([k, t]) => `<button type="button" role="tab" data-tab="${k}" aria-selected="${k === tab}">${t}</button>`).join('')}</div>
+    <div id="body">${body[tab]()}</div>`;
+  app.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => home(b.dataset.tab)));
+  app.querySelectorAll('[data-report]').forEach((b) => b.addEventListener('click', () => home('report', b.dataset.report)));
+  const rf = document.getElementById('rf');
+  if (rf) {
+    const eq = document.getElementById('eq'), tagL = document.getElementById('tagL');
+    const sync = () => { tagL.hidden = !!eq.value; };
+    eq.addEventListener('change', sync); sync();
+    rf.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const err = document.getElementById('err'), btn = ev.submitter, sym = document.getElementById('sym').value.trim();
+      if (sym.length < 3) { err.textContent = 'กรุณาอธิบายอาการอย่างน้อย 3 ตัวอักษร'; return; }
+      btn.disabled = true; btn.textContent = 'กำลังส่ง…';
+      try {
+        const r = await call('/tickets', { equipmentId: eq.value || undefined, assetTagText: eq.value ? undefined : document.getElementById('tag').value.trim(),
+          category: document.getElementById('cat').value || undefined, symptom: sym, contactPhone: document.getElementById('ph').value.trim() || undefined });
+        document.getElementById('body').innerHTML = `<section class="card okbox"><h2>✓ ส่งแจ้งปัญหาแล้ว</h2><div class="muted">เลขที่ใบแจ้ง</div><div class="no">${esc(r.ticketNo)}</div>
+          <div>สถานะ: ${esc(r.statusName)} · หมวด: ${esc(r.categoryName)}</div><p class="muted">เจ้าหน้าที่จะติดต่อกลับ ดูความคืบหน้าได้ที่แท็บ เรื่องที่แจ้ง</p></section>
+          ${r.tips?.length ? `<section class="card"><h2>ระหว่างรอ ลองทำดังนี้</h2><ol>${r.tips.map((t) => `<li>${esc(t)}</li>`).join('')}</ol><p class="muted">คำแนะนำเบื้องต้นจากผู้ช่วย AI ถ้าไม่แน่ใจ ไม่ต้องทำ</p></section>` : ''}`;
+      } catch (e) { err.textContent = e.message; btn.disabled = false; btn.textContent = 'ส่งแจ้งปัญหา'; }
+    });
+  }
+}
+home('devices', null, true);

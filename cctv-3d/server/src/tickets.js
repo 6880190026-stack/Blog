@@ -31,16 +31,16 @@ export const TICKET_NEXT = {
   CLOSED: [], CANCELLED: [],
 };
 const OPEN = ['NEW', 'ASSIGNED', 'IN_PROGRESS', 'WAITING'];
-const CHANNEL_TH = { QR: 'สแกน QR', PHONE: 'โทรศัพท์', WALKIN: 'มาติดต่อด้วยตนเอง', WEB: 'เว็บ' };
+export const CHANNEL_TH = { QR: 'สแกน QR', PHONE: 'โทรศัพท์', WALKIN: 'มาติดต่อด้วยตนเอง', WEB: 'เว็บ' };
 
-const token = (n = 16) => crypto.randomBytes(n).toString('base64url');
+export const token = (n = 16) => crypto.randomBytes(n).toString('base64url');
 const TOKEN_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PHONE_RE = /^[0-9+\-\s#()ต่อ.]{0,40}$/;
 const s = (v) => (v === undefined || v === null ? '' : String(v).trim());
 
 /** เลขที่ SR-<ปี พ.ศ. 2 หลัก><เดือน>-<ลำดับ 4 หลัก> เช่น SR-6912-0001 */
-async function nextNo(c) {
+export async function nextNo(c) {
   const bkk = new Date(Date.now() + 7 * 3600000);
   const head = `SR-${String(bkk.getUTCFullYear() + 543).slice(-2)}${String(bkk.getUTCMonth() + 1).padStart(2, '0')}-`;
   await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [head]);
@@ -84,7 +84,7 @@ const toApi = (r, { contact = true } = {}) => ({
 });
 
 /** ตัวจำกัดความถี่แบบหน้าต่างเลื่อน (ต่อ instance) */
-function limiter(max, windowMs) {
+export function limiter(max, windowMs) {
   const hits = new Map();
   return (key) => {
     const now = Date.now();
@@ -97,7 +97,7 @@ function limiter(max, windowMs) {
 }
 
 /** AI-05 แบบมีเพดานเวลา: ฟอร์มสาธารณะไม่ควรรอนาน ถ้าช้าหรือผิดพลาดก็บันทึกเรื่องได้ตามปกติ */
-async function tryTriage(input, ms = 20000) {
+export async function tryTriage(input, ms = 20000) {
   if (!aiConfigured() || !(await aiFeatureEnabled('ticket_triage'))) return null;
   let timer;
   try {

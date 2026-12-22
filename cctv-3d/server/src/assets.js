@@ -15,6 +15,7 @@ import { createHealthRouter } from './health.js';
 import { createComplianceRouter } from './compliance.js';
 import { createAiRouter } from './ai.js';
 import { createTicketRouter, createPublicTicketRouter } from './tickets.js';
+import { createPublicStaffRouter, createStaffAdminRouter } from './staff.js';
 import { pickThSheet, thToRows, buildThWorkbook, eqToThRow } from './excel-th.js';
 
 // ------------------------------------------------------------------ ค่าคงที่ของโดเมน
@@ -431,6 +432,7 @@ export function createAssetRouter() {
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: config.maxExcelBytes, files: 1, fields: 5 } });
 
   // แจ้งปัญหาเครื่องผ่าน QR: ผู้แจ้งไม่ต้องเข้าระบบ (ต้องอยู่ก่อนตัวตรวจการเข้าระบบ)
+  r.use('/public/staff', createPublicStaffRouter({ ok, ApiError, audit }));
   r.use('/public', createPublicTicketRouter({ ok, ApiError, audit }));
 
   r.use((req, res, next) => {
@@ -1386,6 +1388,7 @@ export function createAssetRouter() {
   r.use('/compliance', createComplianceRouter({ ok, ApiError, audit }));
   r.use('/ai', createAiRouter({ ok, ApiError, audit }));
   r.use('/tickets', createTicketRouter({ ok, ApiError, audit, inScope }));
+  r.use('/staff', createStaffAdminRouter({ ok, ApiError, audit }));
   r.use('/software', createSoftwareRouter({ ok, bad, notFound, s, audit, inScope, ApiError }));
   r.use('/inventory', createInventoryRouter({ ok, ApiError, bad, notFound, conflict, str, oneOf, dateField, uuidField, uuidParam, throwIf, audit, inScope, s }));
 
