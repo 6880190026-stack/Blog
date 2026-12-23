@@ -1,4 +1,4 @@
-// พอร์ทัลผู้ใช้เครื่อง: รหัสพนักงาน + OTP → เครื่องของฉัน · License · แจ้งปัญหา · เรื่องที่แจ้ง
+// พอร์ทัลผู้ใช้เครื่อง: รหัสพนักงาน + OTP (SMS) หรือรหัสเข้าใช้จาก Central Admin → เครื่องของฉัน · License · แจ้งปัญหา · เรื่องที่แจ้ง
 const app = document.getElementById('app');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (d) => (d ? new Date(d).toLocaleDateString('th-TH', { dateStyle: 'medium' }) : '-');
@@ -16,32 +16,42 @@ outBtn.addEventListener('click', async () => { try { await call('/logout', {}); 
 async function loginPage(msg = '') {
   let st;
   try { st = await call('/status'); } catch { st = { enabled: false }; }
-  if (!st.enabled) { app.innerHTML = '<section class="card warnbox"><h2>ยังไม่เปิดใช้งาน</h2><p>ระบบเข้าใช้ด้วย OTP ยังไม่เปิด ติดต่อผู้ดูแลระบบ หรือสแกน QR ที่เครื่องเพื่อแจ้งปัญหา</p></section>'; return; }
+  if (!st.enabled) { app.innerHTML = '<section class="card warnbox"><h2>ยังไม่เปิดใช้งาน</h2><p>ระบบเข้าใช้ยังไม่เปิด ติดต่อผู้ดูแลระบบ หรือสแกน QR ที่เครื่องเพื่อแจ้งปัญหา</p></section>'; return; }
+  // ยังไม่มีบริการ SMS: เข้าด้วยรหัสพนักงาน + รหัสเข้าใช้ที่ Central Admin ออกให้
+  if (!st.sms) { codePage('', 'admin', msg); return; }
   app.innerHTML = `<form id="f1" class="card" style="display:grid;gap:12px"><h2>เข้าสู่ระบบ</h2>
       ${msg ? `<div class="muted">${esc(msg)}</div>` : ''}
       <label>รหัสพนักงาน<input id="code" autocomplete="username" maxlength="30" required></label>
-      <div id="err" class="err" role="alert"></div><button type="submit" class="primary">ขอรหัส OTP ทาง SMS</button></form>`;
+      <div id="err" class="err" role="alert"></div><button type="submit" class="primary">ขอรหัส OTP ทาง SMS</button>
+      ${st.accessCode ? '<button type="button" id="useAdmin">มีรหัสเข้าใช้จาก Central Admin</button>' : ''}</form>`;
   const code = document.getElementById('code');
   code.focus();
+  document.getElementById('useAdmin')?.addEventListener('click', () => codePage(code.value.trim(), 'admin', '', true));
   document.getElementById('f1').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const btn = ev.submitter; btn.disabled = true;
-    try { const d = await call('/otp', { employeeCode: code.value.trim() }); otpPage(code.value.trim(), d.message); }
+    try { const d = await call('/otp', { employeeCode: code.value.trim() }); codePage(code.value.trim(), 'sms', d.message, true); }
     catch (e) { document.getElementById('err').textContent = e.message; btn.disabled = false; }
   });
 }
-function otpPage(code, message) {
-  app.innerHTML = `<form id="f2" class="card" style="display:grid;gap:12px"><h2>กรอกรหัส OTP</h2><div class="muted">${esc(message)}</div>
-      <label>รหัส 6 หลัก<input id="otp" class="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="\\d{6}" required></label>
+/** mode sms = OTP 6 หลักทาง SMS · admin = รหัสเข้าใช้ 8 ตัวจาก Central Admin */
+function codePage(empCode, mode, message = '', canBack = false) {
+  const sms = mode === 'sms';
+  app.innerHTML = `<form id="f2" class="card" style="display:grid;gap:12px"><h2>${sms ? 'กรอกรหัส OTP' : 'เข้าสู่ระบบ'}</h2>
+      ${message ? `<div class="muted">${esc(message)}</div>` : ''}
+      ${sms ? '' : '<div class="muted">กรอกรหัสพนักงาน และรหัสเข้าใช้ที่ได้รับจาก Central Admin (ใช้ได้ครั้งเดียวภายใน 24 ชั่วโมง)</div>'}
+      <label>รหัสพนักงาน<input id="code" autocomplete="username" maxlength="30" required value="${esc(empCode)}" ${sms ? 'readonly' : ''}></label>
+      ${sms ? '<label>รหัส 6 หลัก<input id="otp" class="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="\\d{6}" required></label>'
+        : '<label>รหัสเข้าใช้ (8 ตัว)<input id="otp" class="otp" autocapitalize="characters" autocomplete="one-time-code" maxlength="9" placeholder="XXXX-XXXX" required></label>'}
       <div id="err" class="err" role="alert"></div><button type="submit" class="primary">เข้าสู่ระบบ</button>
-      <button type="button" id="back">เปลี่ยนรหัสพนักงาน / ขอ OTP ใหม่</button></form>`;
-  const otp = document.getElementById('otp');
-  otp.focus();
-  document.getElementById('back').addEventListener('click', () => loginPage());
+      ${canBack ? `<button type="button" id="back">${sms ? 'เปลี่ยนรหัสพนักงาน / ขอ OTP ใหม่' : 'กลับไปขอ OTP ทาง SMS'}</button>` : ''}</form>`;
+  const code = document.getElementById('code'), otp = document.getElementById('otp');
+  (empCode ? otp : code).focus();
+  document.getElementById('back')?.addEventListener('click', () => loginPage());
   document.getElementById('f2').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const btn = ev.submitter; btn.disabled = true;
-    try { await call('/verify', { employeeCode: code, otp: otp.value.trim() }); home('devices'); }
+    try { await call('/verify', { employeeCode: code.value.trim(), otp: otp.value.trim() }); home('devices'); }
     catch (e) { document.getElementById('err').textContent = e.message; btn.disabled = false; otp.select(); }
   });
 }

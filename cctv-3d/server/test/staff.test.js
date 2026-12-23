@@ -140,6 +140,30 @@ if (!process.env.TEST_DATABASE_URL) {
     assert.equal(a.at(-1).username, 'staff:E001');
   });
 
+  test('รหัสเข้าใช้จาก Central Admin: แทน SMS · ใช้ครั้งเดียว · ออกใหม่ยกเลิกรหัสเดิม · ไม่เก็บรหัสใน Audit', async () => {
+    const e1 = (await admin.call('GET', `${V}/staff?q=E001`)).body.data[0].staffId;
+    assert.equal((await op.call('POST', `${V}/staff/${e1}/access-code`, {})).status, 403);
+    const first = (await admin.call('POST', `${V}/staff/${e1}/access-code`, {})).body.data.accessCode;
+    const r = await admin.call('POST', `${V}/staff/${e1}/access-code`, {});
+    assert.equal(r.status, 201);
+    const code = r.body.data.accessCode;
+    assert.match(code, /^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/);
+    assert.ok((await admin.call('GET', `${V}/staff?q=E001`)).body.data[0].accessCodeUntil, 'ตารางแสดงว่ามีรหัสค้างอยู่');
+    const c1 = client();
+    assert.equal((await c1.call('POST', `${P}/verify`, { employeeCode: 'E001', otp: first })).status, 401, 'รหัสเดิมถูกยกเลิกเมื่อออกใหม่');
+    await c1.call('POST', `${P}/otp`, { employeeCode: 'E001' }); // ขอ OTP ทาง SMS ไม่ทำให้รหัสจาก Admin ถูกยกเลิก
+    const v = await c1.call('POST', `${P}/verify`, { employeeCode: 'E001', otp: code.toLowerCase().replace('-', ' ') });
+    assert.equal(v.status, 200, JSON.stringify(v.body));
+    assert.equal((await c1.call('GET', `${P}/me`)).status, 200);
+    assert.equal((await client().call('POST', `${P}/verify`, { employeeCode: 'E001', otp: code })).status, 401, 'ใช้ได้ครั้งเดียว');
+    const a = (await pool.query("SELECT action, detail::text d FROM audit_log WHERE entity_name='StaffPortal' ORDER BY 1")).rows;
+    assert.ok(a.some((x) => x.action === 'ISSUE_ACCESS_CODE'));
+    assert.ok(a.some((x) => x.action === 'LOGIN' && /ACCESS_CODE/.test(x.d)));
+    assert.doesNotMatch(JSON.stringify(a), new RegExp(code.replace('-', '-?')), 'ไม่บันทึกตัวรหัสใน Audit');
+    const st = (await other.call('GET', `${P}/status`)).body.data;
+    assert.deepEqual([st.enabled, st.accessCode], [true, true]);
+  });
+
   test('ออกจากระบบ / ปิดบัญชีเจ้าหน้าที่ = session หมดทันที · จำกัดการขอ OTP', async () => {
     await staff.call('POST', `${P}/logout`, {});
     assert.equal((await staff.call('GET', `${P}/me`)).status, 401);

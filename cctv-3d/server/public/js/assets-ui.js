@@ -1790,15 +1790,17 @@ async function staffPortalAdmin(h) {
   const portal = `${location.origin}${location.pathname.replace(/[^/]*$/, '')}me.html`;
   main(`<div class="page-h"><h1>แจ้งปัญหาเครื่อง</h1></div>${tkTabs('staff')}
     <div class="cmp-card ${r.meta.smsEnabled ? 'ok' : 'warn'}"><b>พอร์ทัลผู้ใช้เครื่อง:</b> <a href="${esc(portal)}" target="_blank" rel="noopener">${esc(portal)}</a>
-      <div class="note">เจ้าหน้าที่เข้าด้วยรหัสพนักงาน + OTP ทาง SMS แล้วเห็นเครื่องและ License ที่ลงทะเบียนในชื่อตัวเอง แจ้งปัญหาและติดตามเรื่องได้
-        ${r.meta.smsEnabled ? '' : '<br><b>ยังไม่ได้ตั้งค่าบริการ SMS</b> พอร์ทัลจะแจ้งว่า "ยังไม่เปิดใช้งาน" จนกว่าผู้ดูแลระบบตั้งค่า SMS_PROVIDER'}</div></div>
+      <div class="note">เจ้าหน้าที่เข้าด้วยรหัสพนักงาน + OTP ทาง SMS หรือรหัสเข้าใช้ที่ Central Admin ออกให้ แล้วเห็นเครื่องและ License ที่ลงทะเบียนในชื่อตัวเอง แจ้งปัญหาและติดตามเรื่องได้
+        ${r.meta.smsEnabled ? '' : '<br><b>ยังไม่ได้ตั้งค่าบริการ SMS</b> เจ้าหน้าที่เข้าได้ด้วยรหัสเข้าใช้เท่านั้น กดปุ่ม "ออกรหัสเข้าใช้" ในตารางด้านล่าง แล้วแจ้งรหัสให้เจ้าหน้าที่ทางโทรศัพท์หรือช่องทางที่ยืนยันตัวตนได้'}</div></div>
+    <div id="sfCode"></div>
     <form id="sfImp" class="airow"><b>นำเข้ารายชื่อ</b><input type="file" id="sfFile" accept=".xlsx" required><button type="submit">นำเข้า</button>
       <span class="note">คอลัมน์: รหัสพนักงาน · ชื่อ-สกุล · เบอร์มือถือ · หน่วยงาน · จังหวัด (ปรับปรุงตามรหัสพนักงาน · แถวผิดแถวเดียวไม่บันทึกทั้งไฟล์)</span></form><div id="sfOut"></div>
     <form id="sfF" class="airow"><input id="sfQ" value="${esc(term)}" placeholder="ค้นหารหัส ชื่อ หน่วยงาน" style="flex:1;min-width:220px"><button type="submit">ค้นหา</button></form>
     <p class="note">${r.meta.count} คน · "เครื่อง" คือจำนวนเครื่องที่จับคู่ได้จากชื่อผู้ถือครองหรือเบอร์โทรในทะเบียน License · 0 = ชื่อในทะเบียนสะกดไม่ตรง ให้แก้ที่ทะเบียน License</p>
-    ${r.data.length ? `<div class="tblwrap"><table class="grid"><thead><tr><th>รหัส</th><th>ชื่อ-สกุล</th><th>มือถือ</th><th>หน่วยงาน</th><th>จังหวัด</th><th>เครื่อง</th><th>เข้าล่าสุด</th><th>สถานะ</th></tr></thead><tbody>
+    ${r.data.length ? `<div class="tblwrap"><table class="grid"><thead><tr><th>รหัส</th><th>ชื่อ-สกุล</th><th>มือถือ</th><th>หน่วยงาน</th><th>จังหวัด</th><th>เครื่อง</th><th>เข้าล่าสุด</th><th>รหัสเข้าใช้</th><th>สถานะ</th></tr></thead><tbody>
       ${r.data.map((x) => `<tr><td>${esc(x.employeeCode)}</td><td>${esc(x.fullName)}</td><td class="mono">${esc(x.phone)}</td><td>${esc(x.unit || '')}</td><td>${esc(x.provinceName || '')}</td>
         <td>${x.devices ? x.devices : '<span class="badge op-WARNING">0</span>'}</td><td>${x.lastLoginAt ? fmtDT(x.lastLoginAt) : '–'}</td>
+        <td>${x.active ? `<button type="button" data-ac="${esc(x.staffId)}" data-name="${esc(x.fullName)}">${x.accessCodeUntil ? 'ออกใหม่' : 'ออกรหัสเข้าใช้'}</button>${x.accessCodeUntil ? `<div class="note">ค้างอยู่ถึง ${fmtDT(x.accessCodeUntil)}</div>` : ''}` : '–'}</td>
         <td><button type="button" data-sf="${esc(x.staffId)}" data-on="${x.active ? '0' : '1'}">${x.active ? 'ใช้งาน · ปิด' : 'ปิดอยู่ · เปิด'}</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="note">ยังไม่มีรายชื่อ นำเข้าจากไฟล์ Excel ด้านบน</div>'}`);
   $('sfF').addEventListener('submit', (ev) => { ev.preventDefault(); location.hash = `#/tickets/staff?${new URLSearchParams({ q: $('sfQ').value.trim() })}`; });
   $('sfImp').addEventListener('submit', async (ev) => {
@@ -1808,6 +1810,17 @@ async function staffPortalAdmin(h) {
     try { const x = (await api('/staff/import', { method: 'POST', form: fd })).data; flash(`นำเข้า ${x.total} คน (ใหม่ ${x.inserted} · ปรับปรุง ${x.updated})`); route(location.hash, true); }
     catch (e) { $('sfOut').innerHTML = errorBox(e); }
   });
+  document.querySelectorAll('[data-ac]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm(`ออกรหัสเข้าใช้ให้ ${b.dataset.name}?\nรหัสเดิมที่ยังไม่ได้ใช้จะถูกยกเลิก`)) return;
+    try {
+      const x = (await api(`/staff/${b.dataset.ac}/access-code`, { method: 'POST', body: {} })).data;
+      $('sfCode').innerHTML = `<div class="cmp-card ok"><b>รหัสเข้าใช้ของ ${esc(x.fullName)} (รหัสพนักงาน ${esc(x.employeeCode)})</b>
+        <div class="mono" style="font-size:28px;letter-spacing:4px;margin:6px 0">${esc(x.accessCode)}</div>
+        <div class="note">แสดงครั้งเดียว ระบบไม่เก็บรหัสจริง · ใช้ได้ครั้งเดียวภายใน ${fmtDT(x.expiresAt)} · เข้าที่ <span class="mono">me.html</span> แล้วกรอกรหัสพนักงาน + รหัสนี้
+          · แจ้งเฉพาะตัวเจ้าหน้าที่ ห้ามส่งในกลุ่มแชท · การออกรหัสบันทึกใน Audit</div></div>`;
+      $('sfCode').scrollIntoView({ block: 'nearest' });
+    } catch (e) { flash(e.message, 'bad'); }
+  }));
   document.querySelectorAll('[data-sf]').forEach((b) => b.addEventListener('click', async () => {
     try { await api(`/staff/${b.dataset.sf}`, { method: 'PATCH', body: { active: b.dataset.on === '1' } }); route(location.hash, true); } catch (e) { flash(e.message, 'bad'); }
   }));

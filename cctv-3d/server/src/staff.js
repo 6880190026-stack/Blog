@@ -1,7 +1,7 @@
 // พอร์ทัลผู้ใช้เครื่อง (me.html): เจ้าหน้าที่ที่เป็นผู้ถือครองเครื่องในทะเบียน License
-//   เข้าด้วยรหัสพนักงาน + OTP ทาง SMS (ไม่มีรหัสผ่าน) · ดูเครื่องและ License ของตัวเอง · แจ้งปัญหาไม่ต้องสแกน · ติดตามเรื่องที่แจ้ง
+//   เข้าด้วยรหัสพนักงาน + OTP ทาง SMS หรือรหัสเข้าใช้ที่ Central Admin ออกให้ (ไม่มีรหัสผ่าน) · ดูเครื่องและ License ของตัวเอง · แจ้งปัญหาไม่ต้องสแกน · ติดตามเรื่องที่แจ้ง
 // สาธารณะ (/public/staff):  GET status · POST otp · POST verify · GET me · POST tickets · POST logout
-// ผู้ดูแล (/staff, Central Admin): GET รายชื่อ · POST import (Excel) · PATCH :id
+// ผู้ดูแล (/staff, Central Admin): GET รายชื่อ · POST import (Excel) · PATCH :id · POST :id/access-code
 // จับคู่เจ้าหน้าที่กับเครื่อง: ชื่อในทะเบียน License ตรงกับชื่อในรายชื่อ (ตัดคำนำหน้า/ช่องว่าง) หรือเบอร์มือถือตรงกัน
 import crypto from 'node:crypto';
 import express from 'express';
@@ -17,6 +17,11 @@ import { TICKET_CATEGORIES, TICKET_PRIORITY } from './ai.js';
 const COOKIE = 'sats_staff';
 const SESSION_HOURS = 8;
 const OTP_MINUTES = 5;
+const ACCESS_HOURS = 24; // อายุรหัสเข้าใช้ที่ Central Admin ออกให้
+const ACCESS_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // ตัดตัวที่สับสนง่าย (0/O, 1/I)
+/** รหัสเข้าใช้ 8 ตัว เช่น K7QM-4XPA */
+const accessCode = () => Array.from({ length: 8 }, () => ACCESS_ALPHABET[crypto.randomInt(0, ACCESS_ALPHABET.length)]).join('');
+const normAccess = (v) => s(v).toUpperCase().replace(/[\s-]/g, '');
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const s = (v) => (v === undefined || v === null ? '' : String(v).trim());
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -86,7 +91,8 @@ export function createPublicStaffRouter({ ok, ApiError, audit }) {
   // บันทึก Audit ในนามเจ้าหน้าที่ (ไม่ใช่ผู้ใช้ระบบ)
   const staffReq = (req) => ({ ...req, ip: req.ip, requestId: req.requestId, user: { id: null, username: req.staff ? `staff:${req.staff.employee_code}` : 'staff' } });
 
-  r.get('/status', (req, res) => ok(req, res, { enabled: !!smsProvider() }));
+  // เปิดเสมอ: ถ้ายังไม่มี SMS ใช้รหัสเข้าใช้ที่ Central Admin ออกให้
+  r.get('/status', (req, res) => ok(req, res, { enabled: true, sms: !!smsProvider(), accessCode: true }));
 
   r.post('/otp', async (req, res) => {
     if (!smsProvider()) throw new ApiError(503, 'SMS_NOT_CONFIGURED', 'ยังไม่เปิดใช้การเข้าระบบด้วย OTP ติดต่อผู้ดูแลระบบ');
@@ -97,7 +103,7 @@ export function createPublicStaffRouter({ ok, ApiError, audit }) {
     const st = (await q('SELECT * FROM staff_directory WHERE lower(employee_code)=lower($1) AND active', [code])).rows[0];
     if (!st || !staffOtp(st.staff_id)) return ok(req, res, generic); // ไม่บอกว่ารหัสนี้มีอยู่หรือไม่
     const otp = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
-    await q('UPDATE staff_otps SET used=true WHERE staff_id=$1 AND NOT used', [st.staff_id]);
+    await q("UPDATE staff_otps SET used=true WHERE staff_id=$1 AND NOT used AND kind='SMS'", [st.staff_id]);
     await q(`INSERT INTO staff_otps (staff_id, code_hash, expires_at) VALUES ($1,$2, now() + interval '${OTP_MINUTES} minutes')`, [st.staff_id, sha(`${st.staff_id}:${otp}`)]);
     try { await sendSms(st.phone, `SATS กรมธนารักษ์ รหัส OTP ${otp} (ใช้ได้ ${OTP_MINUTES} นาที) ห้ามบอกรหัสนี้กับผู้อื่น`); } catch (e) {
       console.warn(`ส่ง OTP ไม่สำเร็จ: ${e.message}`);
@@ -108,12 +114,15 @@ export function createPublicStaffRouter({ ok, ApiError, audit }) {
 
   r.post('/verify', async (req, res) => {
     if (!ipVerify(req.ip)) throw new ApiError(429, 'RATE_LIMIT', 'ลองรหัสถี่เกินไป กรุณารอ 15 นาที');
-    const code = s(req.body?.employeeCode), otp = s(req.body?.otp);
-    const bad = new ApiError(401, 'OTP_INVALID', 'รหัส OTP ไม่ถูกต้องหรือหมดอายุ ขอรหัสใหม่ได้');
-    if (!CODE_RE.test(code) || !/^\d{6}$/.test(otp)) throw bad;
+    const code = s(req.body?.employeeCode), raw = s(req.body?.otp);
+    // OTP ทาง SMS = ตัวเลข 6 หลัก · รหัสจาก Central Admin = ตัวอักษร/ตัวเลข 8 ตัว
+    const kind = /^\d{6}$/.test(raw) ? 'SMS' : /^[A-Z0-9]{8}$/.test(normAccess(raw)) ? 'ADMIN' : null;
+    const otp = kind === 'ADMIN' ? normAccess(raw) : raw;
+    const bad = new ApiError(401, 'OTP_INVALID', kind === 'ADMIN' ? 'รหัสเข้าใช้ไม่ถูกต้องหรือหมดอายุ ขอรหัสใหม่จาก Central Admin' : 'รหัส OTP ไม่ถูกต้องหรือหมดอายุ ขอรหัสใหม่ได้');
+    if (!CODE_RE.test(code) || !kind) throw bad;
     const st = (await q('SELECT * FROM staff_directory WHERE lower(employee_code)=lower($1) AND active', [code])).rows[0];
     if (!st) throw bad;
-    const row = (await q(`SELECT * FROM staff_otps WHERE staff_id=$1 AND NOT used AND expires_at > now() ORDER BY created_at DESC LIMIT 1`, [st.staff_id])).rows[0];
+    const row = (await q(`SELECT * FROM staff_otps WHERE staff_id=$1 AND kind=$2 AND NOT used AND expires_at > now() ORDER BY created_at DESC LIMIT 1`, [st.staff_id, kind])).rows[0];
     if (!row || row.attempts >= 5) throw bad;
     const a = Buffer.from(row.code_hash), b = Buffer.from(sha(`${st.staff_id}:${otp}`));
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
@@ -127,7 +136,7 @@ export function createPublicStaffRouter({ ok, ApiError, audit }) {
       await c.query('UPDATE staff_directory SET last_login_at=now() WHERE staff_id=$1', [st.staff_id]);
       await c.query('DELETE FROM staff_sessions WHERE expires_at < now()');
       req.staff = st;
-      await audit(c, staffReq(req), { action: 'LOGIN', entity: 'StaffPortal', recordId: st.staff_id, target: st.employee_code });
+      await audit(c, staffReq(req), { action: 'LOGIN', entity: 'StaffPortal', recordId: st.staff_id, target: st.employee_code, detail: { method: kind === 'ADMIN' ? 'ACCESS_CODE' : 'SMS_OTP' } });
     });
     res.cookie(COOKIE, t, { httpOnly: true, sameSite: 'strict', secure: config.cookieSecure, maxAge: SESSION_HOURS * 3600000, path: '/' });
     ok(req, res, { fullName: st.full_name });
@@ -219,10 +228,11 @@ export function createStaffAdminRouter({ ok, ApiError, audit }) {
     const rows = (await q(`SELECT d.*, p.name AS province_name,
         (SELECT count(DISTINCT sl.equipment_id) FROM software_licenses sl WHERE sl.status <> 'REMOVED' AND sl.equipment_id IS NOT NULL AND (
           (sl.user_name <> '' AND sats_norm_name(sl.user_name)=sats_norm_name(d.full_name))
-          OR regexp_replace(sl.phone, '\\D', '', 'g') = d.phone))::int AS devices
+          OR regexp_replace(sl.phone, '\\D', '', 'g') = d.phone))::int AS devices,
+        (SELECT max(o.expires_at) FROM staff_otps o WHERE o.staff_id=d.staff_id AND o.kind='ADMIN' AND NOT o.used AND o.expires_at > now()) AS code_until
       FROM staff_directory d LEFT JOIN provinces p ON p.id=d.province_id WHERE ${where} ORDER BY d.full_name LIMIT 500`, params)).rows;
     ok(req, res, rows.map((d) => ({ staffId: d.staff_id, employeeCode: d.employee_code, fullName: d.full_name, phone: d.phone, unit: d.unit,
-      provinceName: d.province_name, active: d.active, lastLoginAt: d.last_login_at, devices: d.devices })), 200, { smsEnabled: !!smsProvider(), count: rows.length });
+      provinceName: d.province_name, active: d.active, lastLoginAt: d.last_login_at, devices: d.devices, accessCodeUntil: d.code_until })), 200, { smsEnabled: !!smsProvider(), count: rows.length });
   });
 
   /** นำเข้า Excel: รหัสพนักงาน · ชื่อ-สกุล · เบอร์มือถือ · หน่วยงาน · จังหวัด (ปรับปรุงตามรหัสพนักงาน) */
@@ -265,6 +275,24 @@ export function createStaffAdminRouter({ ok, ApiError, audit }) {
       await audit(c, req, { action: 'IMPORT', entity: 'StaffDirectory', target: req.file.originalname?.slice(0, 120) || 'staff.xlsx', detail: { inserted, updated } });
     });
     ok(req, res, { inserted, updated, total: rows.length });
+  });
+
+  /** ออกรหัสเข้าใช้ (แทน SMS) · แสดงครั้งเดียว · ใช้ได้ครั้งเดียวภายใน 24 ชม. · รหัสเดิมที่ยังไม่ใช้ถูกยกเลิก */
+  r.post('/:id/access-code', async (req, res) => {
+    if (!UUID_RE.test(String(req.params.id))) throw new ApiError(404, 'NOT_FOUND', 'ไม่พบเจ้าหน้าที่');
+    const st = (await q('SELECT * FROM staff_directory WHERE staff_id=$1', [req.params.id])).rows[0];
+    if (!st) throw new ApiError(404, 'NOT_FOUND', 'ไม่พบเจ้าหน้าที่');
+    if (!st.active) throw new ApiError(409, 'INACTIVE', 'บัญชีนี้ปิดอยู่ เปิดใช้งานก่อนออกรหัส');
+    const code = accessCode();
+    const row = await tx(async (c) => {
+      await c.query("UPDATE staff_otps SET used=true WHERE staff_id=$1 AND NOT used AND kind='ADMIN'", [st.staff_id]);
+      const x = (await c.query(`INSERT INTO staff_otps (staff_id, code_hash, expires_at, kind, issued_by) VALUES ($1,$2, now() + interval '${ACCESS_HOURS} hours','ADMIN',$3)
+        RETURNING expires_at`, [st.staff_id, sha(`${st.staff_id}:${code}`), req.user?.username || null])).rows[0];
+      // ไม่บันทึกตัวรหัสใน Audit
+      await audit(c, req, { action: 'ISSUE_ACCESS_CODE', entity: 'StaffPortal', recordId: st.staff_id, target: st.employee_code, detail: { hours: ACCESS_HOURS } });
+      return x;
+    });
+    ok(req, res, { accessCode: `${code.slice(0, 4)}-${code.slice(4)}`, expiresAt: row.expires_at, employeeCode: st.employee_code, fullName: st.full_name }, 201);
   });
 
   r.patch('/:id', async (req, res) => {
