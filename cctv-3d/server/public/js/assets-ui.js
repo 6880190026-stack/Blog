@@ -113,7 +113,7 @@ function parseHashQuery(h) {
 async function dashboard() {
   setNav('dash');
   const [d, alerts, inv, swx, hz] = await Promise.all([api('/dashboard').then((r) => r.data), H.api('/alerts').catch(() => []),
-    api('/inventory/summary').then((r) => r.data).catch(() => null), api('/software/expiry?limit=10').then((r) => r.data).catch(() => null),
+    moduleOff('inv') ? null : api('/inventory/summary').then((r) => r.data).catch(() => null), api('/software/expiry?limit=10').then((r) => r.data).catch(() => null),
     isCentral() ? api('/health/summary').then((r) => r.data).catch(() => null) : null]);
   const k = d.kpi;
   const card = (label, v, href, cls = '') => `<a class="kpi ${cls}" href="${href}"><span class="k">${label}</span><span class="v">${typeof v === 'number' ? v.toLocaleString('th-TH') : v ?? '–'}</span></a>`;
@@ -1890,6 +1890,8 @@ async function renderRoute(h, force = false) {
     else if ((m = h.match(new RegExp(`^#/equipment/(${UUID_RE})(\\?.*)?$`)))) await equipmentDetail(m[1], h);
     else if (/^#\/equipment(\?|$)/.test(h)) await equipmentList(h);
     else if (/^#\/locations/.test(h)) await locationsPage();
+    else if (/^#\/inventory/.test(h) && moduleOff('inv')) main('<div class="alert">เมนูเบิก-ยืม-คืนปิดใช้งานอยู่</div><p><a href="#/">กลับหน้าภาพรวม</a></p>');
+    else if (/^#\/ai(\?|$)/.test(h) && moduleOff('ai') && !isCentral()) main('<div class="alert">เมนูผู้ช่วย AI ปิดใช้งานอยู่</div><p><a href="#/">กลับหน้าภาพรวม</a></p>');
     else if ((m = h.match(new RegExp(`^#/inventory/req/(${UUID_RE})/edit$`)))) await reqForm(m[1]);
     else if ((m = h.match(new RegExp(`^#/inventory/req/(${UUID_RE})$`)))) await reqDetail(m[1]);
     else if (/^#\/inventory\/new/.test(h)) await reqForm(null);
@@ -1915,6 +1917,10 @@ async function renderRoute(h, force = false) {
     main(errorBox(e) + `<p><a href="#/">กลับหน้าภาพรวม</a></p>`);
   }
 }
+// เมนูที่ปิดไว้ (ซ่อนจากเมนูและแดชบอร์ด · เปิดตรงจาก URL ไม่ได้) · ข้อมูลและ API ยังอยู่ เปิดกลับได้โดยเอาออกจากรายการนี้
+// ai: ซ่อนเมนู แต่ Central Admin ยังเข้า #/ai ได้เพื่อตั้งค่า AI (เช่น วิเคราะห์ใบแจ้งปัญหา)
+const HIDDEN_MODULES = new Set(['inv', 'ai']);
+const moduleOff = (k) => HIDDEN_MODULES.has(k);
 function renderNav() {
   const me = H.me();
   const items = [
@@ -1930,7 +1936,7 @@ function renderNav() {
     ...(perm('audit.read') && !me.province_ids ? [['audit', '#/audit', '✎', 'Audit Log']] : []),
     ['ai', '#/ai', '✦', 'ผู้ช่วย AI'],
     ...(perm('audit.read') && !me.province_ids ? [['comp', '#/compliance', '⛨', 'ควบคุมและตรวจสอบ <span id="navComp" class="cnt" hidden title="ถึงกำหนดทบทวน หรือ Finding เลยกำหนด"></span>']] : []),
-  ];
+  ].filter(([k]) => !moduleOff(k));
   $('sideNav').innerHTML = items.map(([k, href, ic, t]) => `<a data-nav="${k}" href="${href}"><span class="ic">${ic}</span>${t}</a>`).join('');
   const aiLink = document.querySelector('#sideNav [data-nav="ai"]');
   if (aiLink) {
