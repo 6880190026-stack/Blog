@@ -9,7 +9,7 @@ import { q, tx } from './db.js';
 import { config } from './config.js';
 import { hasPerm, requirePerm } from './auth.js';
 import { createInventoryRouter } from './inventory.js';
-import { createChangeRouter } from './changes.js';
+import { createChangeRouter, isCentralAdmin } from './changes.js';
 import { createSoftwareRouter } from './software.js';
 import { createHealthRouter } from './health.js';
 import { createComplianceRouter } from './compliance.js';
@@ -617,7 +617,8 @@ export function createAssetRouter() {
   });
 
   /** นำเข้าครุภัณฑ์ (+ หน่วยงาน/สถานที่ที่ยังไม่มี) ใน transaction เดียว ผิดแถวเดียวย้อนทั้งหมด */
-  const runImport = (req, { rows, orgSheet, locSheet, dryRun, fileName }) => tx(async (c) => {
+  // reassignIp: ผังชุดใหม่ย้าย IP ไปอีกเครื่อง (เช่น สลับ IP ระหว่างเครื่อง) → ถอน IP จากเครื่องเดิมแล้วให้เครื่องในไฟล์ (เฉพาะ Central Admin · บันทึก Audit)
+  const runImport = (req, { rows, orgSheet, locSheet, dryRun, fileName, reassignIp = false }) => tx(async (c) => {
     const refErrors = [];
     let createdOrgs = 0, createdLocs = 0;
     for (const o of orgSheet) {
@@ -670,6 +671,8 @@ export function createAssetRouter() {
     const rowErrors = [];
     const seen = new Set();
     const plan = [];
+    const identSeen = new Map(); // IP/MAC/Hostname ในไฟล์ → asset tag แถวแรกที่ใช้
+    const release = new Map();   // identifier ที่ต้องถอนจากเครื่องเดิม (reassignIp)
     for (const raw of rows) {
       const errors = [];
       const ref = (map, key, field, label) => {
@@ -716,9 +719,15 @@ export function createAssetRouter() {
         const effLoc = loc?.id ?? existing?.location_id ?? null;
         if ((lifecycle || existing?.lifecycle_status) === 'DEPLOYED' && !effLoc) errors.push({ field: 'location_code', message: 'สถานะ DEPLOYED ต้องมีสถานที่' });
         for (const idn of idents) {
-          const d = (await c.query(`SELECT e.asset_tag, e.equipment_id FROM equipment_identifiers i JOIN equipment e USING (equipment_id)
+          const k = `${idn.type}:${idn.value.toLowerCase()}`;
+          if (identSeen.has(k)) { errors.push({ field: idn.type.toLowerCase(), message: `${idn.type} ${idn.value} ซ้ำในไฟล์กับ ${identSeen.get(k)}` }); continue; }
+          identSeen.set(k, raw.asset_tag);
+          const d = (await c.query(`SELECT i.identifier_id, i.is_primary, e.asset_tag, e.equipment_id FROM equipment_identifiers i JOIN equipment e USING (equipment_id)
             WHERE i.identifier_type=$1 AND lower(i.identifier_value)=lower($2)`, [idn.type, idn.value])).rows[0];
-          if (d && d.equipment_id !== existing?.equipment_id) errors.push({ field: idn.type.toLowerCase(), message: `${idn.type} ${idn.value} ถูกใช้กับ ${d.asset_tag} แล้ว` });
+          if (d && d.equipment_id !== existing?.equipment_id) {
+            if (reassignIp) release.set(d.identifier_id, { ...d, type: idn.type, value: idn.value, to: raw.asset_tag });
+            else errors.push({ field: idn.type.toLowerCase(), message: `${idn.type} ${idn.value} ถูกใช้กับ ${d.asset_tag} แล้ว` });
+          }
         }
       }
       if (errors.length) { rowErrors.push({ row: raw._row, assetTag: raw.asset_tag || null, errors }); continue; }
@@ -728,7 +737,17 @@ export function createAssetRouter() {
     let created = 0, updated = 0, unchanged = 0;
     if (dryRun) {
       for (const p of plan) { if (p.existing) updated++; else created++; }
-      throw Object.assign(new Error('dry-run'), { dryRunResult: { ok: true, dryRun: true, rows: rows.length, toCreate: created, toUpdateOrCheck: updated, createdOrgs, createdLocs } });
+      throw Object.assign(new Error('dry-run'), { dryRunResult: { ok: true, dryRun: true, rows: rows.length, toCreate: created, toUpdateOrCheck: updated, createdOrgs, createdLocs, reassignedIdentifiers: release.size } });
+    }
+    for (const r0 of release.values()) {
+      await c.query('DELETE FROM equipment_identifiers WHERE identifier_id=$1', [r0.identifier_id]);
+      if (r0.is_primary) {
+        await c.query(`UPDATE equipment_identifiers SET is_primary=true WHERE identifier_id=(SELECT identifier_id FROM equipment_identifiers
+          WHERE equipment_id=$1 AND identifier_type=$2 ORDER BY identifier_value LIMIT 1)`, [r0.equipment_id, r0.type]);
+      }
+      await c.query('UPDATE equipment SET row_version=row_version+1, updated_at=now(), updated_by=$2 WHERE equipment_id=$1', [r0.equipment_id, req.user.id]);
+      await audit(c, req, { action: 'DELETE', entity: 'EquipmentIdentifier', recordId: r0.identifier_id, target: r0.asset_tag,
+        before: { identifier_type: r0.type, identifier_value: r0.value, equipment_id: r0.equipment_id }, detail: { source: 'import', reassignedTo: r0.to } });
     }
     for (const p of plan) {
       const reason = 'นำเข้าจาก Excel';
@@ -788,8 +807,8 @@ export function createAssetRouter() {
       if (changed) updated++; else unchanged++;
     }
     await audit(c, req, { action: 'IMPORT', entity: 'Equipment', target: String(fileName || 'excel').slice(0, 200),
-      detail: { rows: rows.length, created, updated, unchanged } });
-    return { ok: true, rows: rows.length, created, updated, unchanged, createdOrgs, createdLocs };
+      detail: { rows: rows.length, created, updated, unchanged, reassignedIdentifiers: release.size } });
+    return { ok: true, rows: rows.length, created, updated, unchanged, createdOrgs, createdLocs, reassignedIdentifiers: release.size };
   }).catch((e) => { if (e.dryRunResult) return e.dryRunResult; throw e; });
 
   const importResponse = (req, res, summary) => {
@@ -824,6 +843,8 @@ export function createAssetRouter() {
     if (!req.file) throw bad('VALIDATION_ERROR', 'ไม่พบไฟล์');
     if (!(req.file.buffer[0] === 0x50 && req.file.buffer[1] === 0x4b)) throw bad('VALIDATION_ERROR', 'ต้องเป็นไฟล์ .xlsx');
     const dryRun = req.query.dryRun === 'true' || req.body?.dryRun === 'true';
+    const reassignIp = req.query.reassignIp === 'true';
+    if (reassignIp && !isCentralAdmin(req.user)) throw new ApiError(403, 'FORBIDDEN', 'ย้าย IP จากเครื่องเดิมระหว่างนำเข้าได้เฉพาะ Central Admin');
     const wb = new ExcelJS.Workbook();
     try { await wb.xlsx.load(req.file.buffer); } catch { throw bad('VALIDATION_ERROR', 'อ่านไฟล์ Excel ไม่ได้'); }
     const ws = wb.getWorksheet('Equipment');
@@ -871,7 +892,7 @@ export function createAssetRouter() {
     const orgSheet = sheetRows('OrgUnits');
     const locSheet = sheetRows('Locations');
 
-    const summary = await runImport(req, { rows, orgSheet, locSheet, dryRun, fileName: req.file.originalname });
+    const summary = await runImport(req, { rows, orgSheet, locSheet, dryRun, fileName: req.file.originalname, reassignIp });
     importResponse(req, res, summary);
   });
 

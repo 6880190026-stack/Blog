@@ -213,6 +213,32 @@ if (!process.env.TEST_DATABASE_URL) {
     assert.equal((await viewer.call('GET', `/api/sites/${site.id}/asset-points`)).body[0].items.find((i) => i.assetTag === 'C.6302-0310').downSince, null);
   });
 
+  test('แทนผังทั้งชุด: IP ที่ย้ายไปเครื่องอื่นต้องใช้ reassignIp (Central Admin) · IP ซ้ำในไฟล์ไม่ผ่าน · บันทึก Audit', async () => {
+    const send = async (rows, q = '') => {
+      const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet('Equipment');
+      ws.addRow(['asset_tag', 'equipment_name', 'type_code', 'lifecycle_status', 'location_code', 'ip']); rows.forEach((r) => ws.addRow(r));
+      const fd = new FormData(); fd.append('file', new Blob([Buffer.from(await wb.xlsx.writeBuffer())]), 'swap.xlsx');
+      return admin.call('POST', `/api/v1/equipment/import${q}`, fd);
+    };
+    const row = (tag, ip) => [tag, `เครื่อง ${tag}`, 'C', 'DEPLOYED', 'T-1A2', ip];
+    assert.equal((await send([row('C.9901-0001', '10.169.99.1'), row('C.9901-0002', '10.169.99.2')])).status, 200);
+    const swap = [row('C.9901-0001', '10.169.99.2'), row('C.9901-0002', '10.169.99.1')];
+    const no = await send(swap);
+    assert.equal(no.status, 422, 'ไม่ระบุ reassignIp = IP ที่เครื่องอื่นใช้อยู่ไม่ผ่าน');
+    assert.match(JSON.stringify(no.body.error.details.errors), /ถูกใช้กับ C\.9901-000/);
+    const dup = await send([row('C.9901-0001', '10.169.99.3'), row('C.9901-0002', '10.169.99.3')], '?reassignIp=true');
+    assert.equal(dup.status, 422);
+    assert.match(JSON.stringify(dup.body.error.details.errors), /ซ้ำในไฟล์/);
+    const yes = await send(swap, '?reassignIp=true');
+    assert.equal(yes.status, 200, JSON.stringify(yes.body));
+    assert.equal(yes.body.data.reassignedIdentifiers, 2);
+    const ips = (await pool.query(`SELECT e.asset_tag, i.identifier_value FROM equipment_identifiers i JOIN equipment e USING (equipment_id)
+      WHERE e.asset_tag LIKE 'C.9901-%' AND i.identifier_type='IP' ORDER BY 1`)).rows.map((r) => `${r.asset_tag}=${r.identifier_value}`);
+    assert.deepEqual(ips, ['C.9901-0001=10.169.99.2', 'C.9901-0002=10.169.99.1'], 'เครื่องเดิมไม่มี IP เก่าค้าง');
+    const a = (await pool.query(`SELECT count(*)::int n FROM audit_log WHERE entity_name='EquipmentIdentifier' AND action='DELETE' AND detail->>'source'='import'`)).rows[0].n;
+    assert.equal(a, 2);
+  });
+
   test('ลบไซต์ถาวร: เฉพาะ Central Admin ต้องพิมพ์รหัสยืนยัน ลบผัง ทะเบียน ประวัติ และไฟล์', async () => {
     const plan = new FormData();
     plan.append('file', new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>'], { type: 'image/svg+xml' }), 'F1.svg');

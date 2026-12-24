@@ -15,7 +15,8 @@
 //   node src/cli.js disable-user <username>
 //       ปิดใช้งานบัญชี (เช่น บัญชีชั่วคราวสำหรับนำเข้า) และลบ session ที่ค้างอยู่
 //
-//   node src/cli.js import-batch <prefix ในถัง> [--only KKN,CMI]
+//   node src/cli.js import-batch <prefix ในถัง> [--only KKN,CMI] [--reassign-ip]
+//       --reassign-ip: IP ในผังชุดใหม่ที่เครื่องอื่นใช้อยู่ ให้ถอนจากเครื่องเดิมแล้วให้เครื่องตามผัง (ใช้เมื่อแทนผังทั้งชุด)
 //       อ่าน <prefix>/manifest.json (ผลจาก scripts/treasury_region_split.py) แล้วนำเข้าทุกอาคารตามรายการ
 //       แต่ละอาคารอยู่ที่ <prefix>/<dir>/register.xlsx, F<n>.png อาคารที่ผิดพลาดจะข้ามไปทำอาคารถัดไป และสรุปตอนจบ
 //
@@ -35,6 +36,7 @@ import { createApp } from './app.js';
 
 const [cmd, ...rest] = process.argv.slice(2);
 const flag = (name, def = '') => { const i = rest.indexOf(`--${name}`); return i >= 0 ? rest[i + 1] : def; };
+const hasFlag = (name) => rest.includes(`--${name}`);
 const die = (m) => { console.error(`ผิดพลาด: ${m}`); process.exitCode = 1; };
 
 async function readAll(stream) {
@@ -167,8 +169,8 @@ async function importOne({ call }, prefix, { site, provName, name, floors, width
     const x = await store.get(`${prefix}/register.xlsx`);
     const fd = new FormData();
     fd.append('file', new Blob([await readAll(x.stream)]), `${site}-register.xlsx`);
-    const r = (await call('POST', '/api/v1/equipment/import', fd)).data;
-    console.log(`นำเข้าครุภัณฑ์: ใหม่ ${r.created} · ปรับปรุง ${r.updated} · ไม่เปลี่ยน ${r.unchanged} · หน่วยงานใหม่ ${r.createdOrgs} · สถานที่ใหม่ ${r.createdLocs}`);
+    const r = (await call('POST', `/api/v1/equipment/import${hasFlag('reassign-ip') ? '?reassignIp=true' : ''}`, fd)).data;
+    console.log(`นำเข้าครุภัณฑ์: ใหม่ ${r.created} · ปรับปรุง ${r.updated} · ไม่เปลี่ยน ${r.unchanged} · หน่วยงานใหม่ ${r.createdOrgs} · สถานที่ใหม่ ${r.createdLocs}${r.reassignedIdentifiers ? ` · ย้าย IP จากเครื่องเดิม ${r.reassignedIdentifiers}` : ''}`);
     for (const f of ['register.xlsx', ...Array.from({ length: floors }, (_, i) => `F${i + 1}.png`)]) await store.del(`${prefix}/${f}`).catch(() => {});
     console.log('ลบไฟล์นำเข้าชั่วคราวในถังแล้ว');
   }
