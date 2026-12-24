@@ -45,6 +45,7 @@ const state = {
   routing: null,                           // กล้องที่กำลังลากเส้นทางสาย (Shift+คลิกบนผัง)
   assetPoints: [],                         // จุดติดตั้งครุภัณฑ์จากทะเบียนสินทรัพย์
   showAssets: true,
+  detail: 'auto',                          // 'auto' | 'simple' | 'full' — จุดครุภัณฑ์แบบหมุดเดียว หรือแสดงทุกชิ้น
   blueprint: true,                         // BLUEPRINT: ผังเส้นสีฟ้าบนพื้นน้ำเงินแบบพิมพ์เขียว
   hiddenTypes: new Set(),                  // ประเภทครุภัณฑ์ที่ซ่อนจากคำอธิบายสัญลักษณ์
   changes: [],                             // คำขอเปลี่ยนแปลงจากหน้างานที่รออนุมัติของไซต์นี้
@@ -138,6 +139,7 @@ let floorGroups = {};      // floor → Group
 let camObjs = {};          // camera_name → {dot, cone, ring}
 let rackObjs = {};         // rack_id → mesh
 let pointObjs = {};        // key → mesh
+let pointLabels = [];      // ป้ายชื่อจุดติดตั้ง แสดงเฉพาะที่อยู่ใกล้กล้อง
 let cableGroup = null;
 let pickables = [];
 
@@ -195,7 +197,7 @@ function disposeTree(obj) {
 function buildScene() {
   disposeTree(world);
   world.clear();
-  floorGroups = {}; camObjs = {}; rackObjs = {}; pointObjs = {}; pickables = []; beaconObjs = [];
+  floorGroups = {}; camObjs = {}; rackObjs = {}; pointObjs = {}; pointLabels = []; pickables = []; beaconObjs = [];
   const site = state.site;
 
   for (const f of site.floors) {
@@ -250,6 +252,7 @@ function buildScene() {
   rebuildCables();
   applyFloorFilter();
   refreshColors();
+  renderAssetLegend();
 }
 
 function addRack(r) {
@@ -280,12 +283,40 @@ let beaconObjs = [];   // ไฟสถานะที่ต้องกะพร
 
 // ลำดับการจัดวางบนโต๊ะ: จอด้านหน้า คอมพิวเตอร์ถัดไป อุปกรณ์ต่อพ่วงด้านหลัง
 const DESK_ORDER = ['M', 'ML', 'AIO', 'NB', 'TB', 'C', 'SE', 'PL', 'PC', 'PB', 'DP', 'PT', 'SC', 'SR', 'HC', 'SW', 'H', 'R', 'MO', 'ME', 'U', 'SSD', 'RAM'];
+// ดูง่าย: ดูทุกชั้นพร้อมกันและครุภัณฑ์เยอะ → จุดละหนึ่งหมุด สีตามสถานะ ไม่มีป้ายชื่อ (เลือกชั้นเดียวจึงแสดงทุกชิ้น)
+const SIMPLE_AT = 200;
+function simpleAssets() {
+  if (state.detail !== 'auto') return state.detail === 'simple';
+  return state.floorFilter === 'all' && state.assetPoints.reduce((a, p) => a + p.items.length, 0) > SIMPLE_AT;
+}
+function addAssetPin(g, p, items) {
+  const down = items.some((i) => isDown(assetStatus(i)));
+  const on = items.some((i) => assetStatus(i) === 'ONLINE');
+  const color = down ? 0xef4444 : on ? 0x22c55e : (isLight() ? 0x475569 : 0xe2e8f0);
+  const r = Math.min(0.95, 0.35 + Math.sqrt(items.length) * 0.1);
+  const c = toScene(p.floor, p.x, p.y, 0.05);
+  const disc = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 0.25, 24),
+    new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.25, roughness: 0.6 }));
+  disc.position.set(c.x, c.y + 0.12, c.z);
+  disc.userData = { kind: 'point', id: p.key };
+  g.add(disc);
+  pickables.push(disc);
+  pointObjs[p.key] = disc;
+  if (down) {
+    const halo = new THREE.Mesh(new THREE.RingGeometry(r + 0.25, r + 0.45, 28), new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.8, side: THREE.DoubleSide }));
+    halo.rotation.x = -Math.PI / 2;
+    halo.position.set(c.x, c.y + 0.03, c.z);
+    g.add(halo);
+    beaconObjs.push(halo);
+  }
+}
 function addAssetPoint(p) {
   const g = floorGroups[p.floor];
   if (!g || !state.showAssets) return;
   const rank = (t) => { const i = DESK_ORDER.indexOf(t); return i < 0 ? 99 : i; };
   const items = p.items.filter((i) => !state.hiddenTypes.has(i.typeCode)).sort((a, b) => rank(a.typeCode) - rank(b.typeCode));
   if (!items.length) return;
+  if (simpleAssets()) { addAssetPin(g, p, items); return; }
   const cols = Math.ceil(Math.sqrt(items.length));
   const rows = Math.ceil(items.length / cols);
   const gap = 1.15;
@@ -333,13 +364,17 @@ function addAssetPoint(p) {
   ring.rotation.x = -Math.PI / 2;
   ring.position.copy(toScene(p.floor, p.x, p.y, 0.03));
   g.add(ring);
+  // ป้ายเลขจุด (ซ่อนไว้ แสดงเมื่อเลือกจุดนั้น)
   if (p.pointCode) {
     const lab = makeTextSprite(p.pointCode, isLight() ? '#1e3a8a' : '#bae6fd');
     // ขนาดคงที่บนจอ ไม่ขยายตามการซูม จะได้ไม่บังอุปกรณ์
     lab.material.sizeAttenuation = false;
     lab.scale.set(0.075, 0.028, 1);
     lab.position.copy(toScene(p.floor, p.x, p.y, top + 0.5));
+    lab.userData.pointKey = p.key;
+    lab.visible = false;
     g.add(lab);
+    pointLabels.push(lab);
   }
 }
 
@@ -391,7 +426,8 @@ function renderAssetLegend() {
   for (const p of state.assetPoints) for (const i of p.items) counts[i.typeCode] = (counts[i.typeCode] || 0) + 1;
   const types = Object.entries(counts).sort((a, b) => b[1] - a[1]);
   box.hidden = !types.length || !state.showAssets;
-  box.innerHTML = types.map(([t, n]) => `<button type="button" data-type="${esc(t)}" class="${state.hiddenTypes.has(t) ? 'off' : ''}" title="คลิกเพื่อซ่อน/แสดง">
+  const pinNote = simpleAssets() ? `<div class="legend-note"><b>จุดละหนึ่งหมุด</b> <i style="background:#22c55e"></i>มีเครื่องออนไลน์ <i style="background:#ef4444"></i>มีเครื่องดับ <i style="background:${isLight() ? '#475569' : '#e2e8f0'}"></i>ยังไม่ตรวจ<br>เลือกชั้น (F1, F2 …) หรือคลิกหมุดเพื่อดูทุกชิ้น</div>` : '';
+  box.innerHTML = pinNote + types.map(([t, n]) => `<button type="button" data-type="${esc(t)}" class="${state.hiddenTypes.has(t) ? 'off' : ''}" title="คลิกเพื่อซ่อน/แสดง">
     <i style="background:${typeColorCss(t)}"></i>${esc(TYPE_LABEL[t] || t)} <b>${n}</b></button>`).join('');
 }
 $('assetLegend')?.addEventListener('click', (e) => {
@@ -584,7 +620,10 @@ function renderFloorTabs() {
   }
 }
 function setFloor(v) {
+  const before = simpleAssets();
   state.floorFilter = v;
+  // ดูทุกชั้น = จุดละหนึ่งหมุด · เลือกชั้นเดียว = ทุกชิ้น → วาดใหม่เมื่อเปลี่ยน
+  if (state.assetPoints.length && before !== simpleAssets()) buildScene();
   applyFloorFilter();
   renderFloorTabs();
   renderList();
@@ -1202,7 +1241,8 @@ function renderViewTools() {
     + `<button data-v="iso" class="${state.view === 'iso' ? 'active' : ''}" title="มุมมอง 3 มิติ หมุนได้">ISO 3D</button>`
     + `<button data-v="top" class="${state.view === 'top' ? 'active' : ''}" title="มองจากด้านบนเหมือนผัง 2 มิติ">TOP 2D</button>`
     + `<button data-v="cable" title="แสดงสาย LAN ทั้งหมด / เฉพาะอุปกรณ์ที่เลือก / ซ่อน">${cableTxt}</button>`
-    + (state.assetPoints.length ? `<button data-v="assets" class="${state.showAssets ? 'active' : ''}" title="แสดงจุดติดตั้งครุภัณฑ์จากทะเบียน">ครุภัณฑ์ ${state.assetPoints.reduce((a, p) => a + p.items.length, 0)}</button>` : '');
+    + (state.assetPoints.length ? `<button data-v="assets" class="${state.showAssets ? 'active' : ''}" title="แสดงจุดติดตั้งครุภัณฑ์จากทะเบียน">ครุภัณฑ์ ${state.assetPoints.reduce((a, p) => a + p.items.length, 0)}</button>` : '')
+    + (state.assetPoints.length && state.showAssets ? `<button data-v="detail" title="อัตโนมัติ: ดูทุกชั้นแสดงจุดละหนึ่งหมุด เลือกชั้นเดียวแสดงทุกชิ้น">${{ auto: 'แสดง: อัตโนมัติ', simple: 'แสดง: จุดละหมุด', full: 'แสดง: ทุกชิ้น' }[state.detail]}</button>` : '');
 }
 function viewCenter() {
   const f = state.floorFilter;
@@ -1227,6 +1267,9 @@ function setViewMode(v) {
     buildScene();
     renderList();
     renderAssetLegend();
+  } else if (v === 'detail') {
+    state.detail = { auto: 'simple', simple: 'full', full: 'auto' }[state.detail];
+    buildScene();
   } else if (v === 'cable') {
     state.cableMode = { all: 'selected', selected: 'none', none: 'all' }[state.cableMode];
     applyFloorFilter();
@@ -1267,6 +1310,11 @@ function animate(now) {
   }
   for (const b of beaconObjs) b.scale.setScalar(1 + blink * 0.6);
   if (!renderer || $('siteView').hidden) return;
+  // ป้ายเลขจุดบนผัง: แสดงเฉพาะจุดที่เลือก (แสดงทุกจุดแล้วซ้อนกันเป็นก้อน อ่านไม่ออก) เลขจุดดูได้ในรายการด้านซ้าย
+  if (pointLabels.length) {
+    const sel = state.selected?.kind === 'point' ? state.selected.id : null;
+    for (const l of pointLabels) l.visible = l.userData.pointKey === sel;
+  }
   controls.update();
   renderer.render(scene, camera);
 }
