@@ -361,13 +361,7 @@ function addAssetPoint(p) {
     g.add(group);
     top = Math.max(top, height);
   });
-  const cols0 = cols;
-  // ฐานจุดติดตั้ง
-  const ring = new THREE.Mesh(new THREE.RingGeometry(cols0 * gap * 0.72 + 0.2, cols0 * gap * 0.72 + 0.32, 40),
-    new THREE.MeshBasicMaterial({ color: isLight() ? 0x1d4ed8 : 0x7fdcff, transparent: true, opacity: 0.7, side: THREE.DoubleSide }));
-  ring.rotation.x = -Math.PI / 2;
-  ring.position.copy(toScene(p.floor, p.x, p.y, 0.03));
-  g.add(ring);
+  // (ไม่วาดวงแหวนรอบจุดแล้ว: จุดอยู่ในพื้นที่โซนอยู่แล้ว วงแหวนซ้อนกันทำให้ผังรก)
   // ป้ายเลขจุด (ซ่อนไว้ แสดงเมื่อเลือกจุดนั้น)
   if (p.pointCode) {
     const lab = makeTextSprite(p.pointCode, isLight() ? '#1e3a8a' : '#bae6fd');
@@ -420,7 +414,8 @@ function buildZones() {
       // ครอบแผ่นจุดติดตั้ง (จุดที่มีหลายชิ้นแผ่นกว้างตามจำนวน) + เผื่อขอบ
       const pad = (simpleAssets() ? 1.2 : Math.ceil(Math.sqrt(p.items.length)) * 1.15 / 2 + 0.2) + 0.8;
       const c = toScene(z.floor, p.x, p.y);
-      for (const [dx, dz] of [[-pad, -pad], [pad, -pad], [pad, pad], [-pad, pad]]) corners.push([c.x + dx, c.z + dz]);
+      // จุดรอบวงกลม → เปลือกนูนมีมุมมน (แบบพื้นที่โซนของ Pascal Editor)
+      for (let a = 0; a < 12; a++) corners.push([c.x + Math.cos(a * Math.PI / 6) * pad, c.z + Math.sin(a * Math.PI / 6) * pad]);
     }
     const hp = hull(corners);
     if (hp.length < 3) continue;
@@ -439,14 +434,40 @@ function buildZones() {
     const line = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(hp.map(([x, zz]) => new THREE.Vector3(x, y, zz))),
       new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.85 }));
     g.add(line);
-    zoneObjs[z.key] = { mesh, line };
+    // ผนังโปร่งใสเตี้ยรอบโซน จางขึ้นด้านบน แสดงเมื่อชี้/เลือกโซน (โซนที่มีเครื่องดับแสดงตลอด)
+    const H = 1.6, pos = [], col = [], cc = new THREE.Color(color);
+    hp.forEach(([x0, z0], j) => {
+      const [x1, z1] = hp[(j + 1) % hp.length];
+      const v = [[x0, y, z0, 0.6], [x1, y, z1, 0.6], [x1, y + H, z1, 0], [x0, y, z0, 0.6], [x1, y + H, z1, 0], [x0, y + H, z0, 0]];
+      for (const [vx, vy, vz, va] of v) { pos.push(vx, vy, vz); col.push(cc.r, cc.g, cc.b, va); }
+    });
+    const wg = new THREE.BufferGeometry();
+    wg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    wg.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
+    const walls = new THREE.Mesh(wg, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }));
+    walls.renderOrder = 3;
+    walls.visible = false;
+    g.add(walls);
+    zoneObjs[z.key] = { mesh, line, walls, down: st.down > 0, k: 0 };
   }
-  highlightZone();
 }
-function highlightZone() {
+/** ไฮไลต์โซนแบบค่อย ๆ เปลี่ยน (เรียกทุกเฟรม): ชี้/เลือก = พื้นเข้มขึ้น + ผนังขึ้น · เลือกโซนอื่นอยู่ = โซนนี้จางลง */
+function animateZones() {
   const sel = state.selected?.kind === 'zone' ? state.selected.id : null;
-  for (const [k, o] of Object.entries(zoneObjs)) o.mesh.material.opacity = k === sel ? 0.5 : sel ? 0.14 : 0.3;
+  const hov = state.hoverZone;
+  for (const [key, o] of Object.entries(zoneObjs)) {
+    const on = key === sel || key === hov;
+    const target = on ? 1 : o.down ? 0.7 : 0;
+    if (Math.abs(o.k - target) < 0.01 && o.settled === target) continue;
+    o.k += (target - o.k) * 0.18;
+    if (Math.abs(o.k - target) < 0.01) { o.k = target; o.settled = target; } else o.settled = null;
+    o.walls.visible = o.k > 0.01;
+    o.walls.material.opacity = o.k;
+    o.mesh.material.opacity = (sel && !on ? 0.1 : 0.2) + o.k * 0.25;
+    o.line.material.opacity = 0.5 + o.k * 0.5;
+  }
 }
+function highlightZone() { for (const o of Object.values(zoneObjs)) o.settled = null; }
 function renderZonePanel(key) {
   const z = zones.get(key);
   if (!z) return closePanel();
@@ -512,7 +533,7 @@ function renderAssetLegend() {
   const types = Object.entries(counts).sort((a, b) => b[1] - a[1]);
   box.hidden = !types.length || !state.showAssets;
   const pinNote = simpleAssets() ? `<div class="legend-note"><b>จุดละหนึ่งหมุด</b> <i style="background:#22c55e"></i>มีเครื่องออนไลน์ <i style="background:#ef4444"></i>มีเครื่องดับ <i style="background:${isLight() ? '#475569' : '#e2e8f0'}"></i>ยังไม่ตรวจ<br>เลือกชั้น (F1, F2 …) หรือคลิกหมุดเพื่อดูทุกชิ้น</div>` : '';
-  const zoneNote = state.showZones && zones.size ? `<div class="legend-note"><b>พื้นที่สี = โซน</b> <i style="background:#ef4444"></i>มีเครื่องดับ <i style="background:#22c55e"></i>ออนไลน์<br>สีอ่อนอื่น = ยังไม่ตรวจ · คลิกพื้นที่เพื่อดูสรุปโซน</div>` : '';
+  const zoneNote = state.showZones && zones.size ? `<div class="legend-note"><b>พื้นที่สี = โซน</b> <i style="background:#ef4444"></i>มีเครื่องดับ <i style="background:#22c55e"></i>ออนไลน์<br>สีอ่อนอื่น = ยังไม่ตรวจ · ชี้เพื่อไฮไลต์ คลิกเพื่อดูสรุปโซน</div>` : '';
   box.innerHTML = zoneNote + pinNote + types.map(([t, n]) => `<button type="button" data-type="${esc(t)}" class="${state.hiddenTypes.has(t) ? 'off' : ''}" title="คลิกเพื่อซ่อน/แสดง">
     <i style="background:${typeColorCss(t)}"></i>${esc(TYPE_LABEL[t] || t)} <b>${n}</b></button>`).join('');
 }
@@ -1257,6 +1278,9 @@ canvasEl.addEventListener('pointermove', (ev) => {
   }
   const hit = pick(ev);
   const tip = $('tooltip');
+  const hz = hit?.object.userData.kind === 'zone' ? hit.object.userData.id
+    : hit?.object.userData.kind === 'point' ? (() => { const pt = state.assetPoints.find((x) => x.key === hit.object.userData.id); const c = pt && zoneCode(pt); return c ? `${pt.floor}|${c}` : null; })() : null;
+  if (hz !== state.hoverZone) { state.hoverZone = hz; highlightZone(); }
   if (hit) {
     const { kind, id } = hit.object.userData;
     const rect = stage.getBoundingClientRect();
@@ -1407,6 +1431,7 @@ function animate(now) {
   for (const b of beaconObjs) b.scale.setScalar(1 + blink * 0.6);
   if (!renderer || $('siteView').hidden) return;
   // ป้ายเลขจุดบนผัง: แสดงเฉพาะจุดที่เลือก (แสดงทุกจุดแล้วซ้อนกันเป็นก้อน อ่านไม่ออก) เลขจุดดูได้ในรายการด้านซ้าย
+  if (zoneObjs && Object.keys(zoneObjs).length) animateZones();
   if (pointLabels.length) {
     const sel = state.selected?.kind === 'point' ? state.selected.id : null;
     for (const l of pointLabels) l.visible = l.userData.pointKey === sel;
