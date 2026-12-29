@@ -31,6 +31,57 @@ export const TICKET_NEXT = {
   CLOSED: [], CANCELLED: [],
 };
 const OPEN = ['NEW', 'ASSIGNED', 'IN_PROGRESS', 'WAITING'];
+// รูปแบบการแก้ปัญหา (Flow) · นัด = ต้องมีช่วงเวลานัด · Spare = ต้องวางเครื่องสำรองและนำเครื่องที่ส่งซ่อมคืน (หรืออนุมัติเปลี่ยนถาวร) ก่อนปิดงาน
+export const RESOLVE_MODE = {
+  DIRECT: 'แก้ไขได้ทันที (โทรศัพท์/รีโมท/หน้างาน)',
+  APPOINTMENT: 'Call นัด (นัดช่างเข้าดำเนินการ)',
+  SPARE: 'Call วางเครื่อง Spare',
+  APPOINTMENT_SPARE: 'Call นัดวางเครื่อง Spare',
+};
+const hasAppt = (m) => m === 'APPOINTMENT' || m === 'APPOINTMENT_SPARE';
+const hasSpare = (m) => m === 'SPARE' || m === 'APPOINTMENT_SPARE';
+export const REMOTE_TOOLS = ['VNC', 'AnyDesk', 'TeamViewer', 'Remote Desktop', 'อื่นๆ'];
+const WORK_TIMES = { vendorNotifiedAt: 'vendor_notified_at', workStartedAt: 'work_started_at', apptStartAt: 'appt_start_at', apptDoneAt: 'appt_done_at',
+  sparePlacedAt: 'spare_placed_at', deviceReturnedAt: 'device_returned_at', permanentApprovedAt: 'permanent_approved_at', fixedAt: 'fixed_at', userConfirmedAt: 'user_confirmed_at' };
+const WORK_TIME_TH = { vendorNotifiedAt: 'แจ้งผู้รับผิดชอบ', workStartedAt: 'เริ่มแก้ปัญหา', apptStartAt: 'เริ่มนัดเข้าดำเนินการ', apptDoneAt: 'ดำเนินการตามนัดเสร็จ',
+  sparePlacedAt: 'วางเครื่อง Spare', deviceReturnedAt: 'นำเครื่องที่ส่งซ่อมคืน/เก็บ Spare กลับ', permanentApprovedAt: 'อนุมัติเปลี่ยนทดแทนถาวร', fixedAt: 'แก้ปัญหาเสร็จ', userConfirmedAt: 'ยืนยันผลกับผู้แจ้ง' };
+const mins = (a, b) => (a && b ? Math.max(0, Math.round((new Date(b) - new Date(a)) / 60000)) : null);
+const thTime = (d) => new Date(d).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+/** ขั้นตอนแบบง่ายสำหรับผู้แจ้ง (เจ้าหน้าที่กรมธนารักษ์): แจ้งแล้ว → รับเรื่อง → กำลังแก้ไข → แก้ไขเสร็จ
+ *  ไม่มีชื่อช่าง/บริษัท/เวลาภายใน มีเฉพาะสิ่งที่ผู้แจ้งต้องรู้ (นัดช่างเมื่อไร มีเครื่องสำรองให้ใช้ไหม) */
+export function simpleFlow(r) {
+  const done = ['RESOLVED', 'CLOSED'].includes(r.status);
+  const working = done || ['IN_PROGRESS', 'WAITING'].includes(r.status) || !!r.work_started_at;
+  const taken = working || r.status !== 'NEW' || !!r.assigned_at;
+  const spareOut = r.spare_placed_at && !r.device_returned_at && !r.permanent_approved_at;
+  const workNote = [
+    r.appt_start_at && !r.appt_done_at ? `นัดช่างเข้าดำเนินการ ${thTime(r.appt_start_at)}` : '',
+    spareOut ? 'มีเครื่องสำรองให้ใช้ระหว่างส่งซ่อม' : '',
+    r.status === 'WAITING' ? 'รออะไหล่หรือรอข้อมูลจากผู้แจ้ง' : '',
+  ].filter(Boolean).join(' · ');
+  const steps = [
+    { key: 'REPORTED', label: 'แจ้งเรื่องแล้ว', done: true, at: r.created_at, note: '' },
+    { key: 'TAKEN', label: 'เจ้าหน้าที่รับเรื่อง', done: taken, at: r.assigned_at, note: taken ? '' : 'รอเจ้าหน้าที่รับเรื่อง' },
+    { key: 'WORKING', label: 'กำลังแก้ไข', done: done, at: r.work_started_at, note: working && !done ? workNote || 'ช่างกำลังดำเนินการ' : '' },
+    { key: 'DONE', label: 'แก้ไขเสร็จ', done, at: r.fixed_at || r.resolved_at,
+      note: done ? (spareOut ? 'ใช้เครื่องสำรองได้ตามปกติ รอนำเครื่องที่ซ่อมเสร็จมาคืน' : r.status === 'CLOSED' ? 'ปิดงานแล้ว' : r.user_confirmed_at ? 'ยืนยันผลกับคุณแล้ว' : 'เจ้าหน้าที่จะติดต่อยืนยันผลกับคุณ') : '' },
+  ];
+  if (r.status === 'CANCELLED') return [steps[0], { key: 'CANCELLED', label: 'ยกเลิกเรื่อง', done: true, at: r.updated_at, note: '' }];
+  const cur = steps.findIndex((x) => !x.done);
+  return steps.map((x, i) => ({ ...x, current: i === cur, at: x.done ? x.at : null }));
+}
+
+/** ระยะเวลาแต่ละช่วง (นาที) ตามแบบรายงานปัญหาประจำเดือน */
+function durations(r) {
+  return {
+    toVendor: mins(r.created_at, r.vendor_notified_at),             // รับแจ้ง → แจ้งผู้รับผิดชอบ
+    toStart: mins(r.vendor_notified_at || r.created_at, r.work_started_at), // แจ้งผู้รับผิดชอบ → เริ่มแก้
+    work: mins(r.work_started_at, r.fixed_at),                      // เริ่มแก้ → แก้เสร็จ
+    appointment: mins(r.appt_start_at, r.appt_done_at),             // ช่วงนัดเข้าดำเนินการ
+    spare: mins(r.spare_placed_at, r.device_returned_at),           // ช่วงวาง Spare จนนำเครื่องคืน
+    total: mins(r.created_at, r.fixed_at),                          // รับแจ้ง → แก้เสร็จ
+  };
+}
 export const CHANNEL_TH = { QR: 'สแกน QR', PHONE: 'โทรศัพท์', WALKIN: 'มาติดต่อด้วยตนเอง', WEB: 'เว็บ' };
 
 export const token = (n = 16) => crypto.randomBytes(n).toString('base64url');
@@ -64,8 +115,11 @@ async function ensureQr(c, equipmentId) {
 }
 
 const SELECT = `SELECT t.*, p.name AS province_name, e.asset_tag, e.equipment_name, e.operational_status, ty.type_name, l.location_name,
-    coalesce(nullif(au.display_name,''), au.username) AS assigned_name, coalesce(nullif(cu.display_name,''), cu.username) AS created_by_name
+    coalesce(nullif(au.display_name,''), au.username) AS assigned_name, coalesce(nullif(cu.display_name,''), cu.username) AS created_by_name,
+    coalesce(nullif(pu.display_name,''), pu.username) AS approved_name, se.asset_tag AS spare_asset_tag, se.equipment_name AS spare_name, st.ticket_no AS same_as_no
   FROM service_tickets t LEFT JOIN provinces p ON p.id=t.province_id
+  LEFT JOIN users pu ON pu.id=t.approved_by LEFT JOIN equipment se ON se.equipment_id=t.spare_equipment_id
+  LEFT JOIN service_tickets st ON st.ticket_id=t.same_as_ticket_id
   LEFT JOIN equipment e ON e.equipment_id=t.equipment_id LEFT JOIN equipment_types ty ON ty.equipment_type_id=e.equipment_type_id
   LEFT JOIN locations l ON l.location_id=e.location_id
   LEFT JOIN users au ON au.id=t.assigned_to LEFT JOIN users cu ON cu.id=t.created_by`;
@@ -79,6 +133,16 @@ const toApi = (r, { contact = true } = {}) => ({
   assetTagText: r.asset_tag_text, provinceId: r.province_id, provinceName: r.province_name,
   assignedTo: r.assigned_to, assignedName: r.assigned_name, createdByName: r.created_by_name || (r.channel === 'QR' ? 'ผู้ใช้แจ้งผ่าน QR' : ''),
   aiSuggestion: r.ai_suggestion || null, rowVersion: r.row_version,
+  work: {
+    mode: r.resolve_mode, modeName: RESOLVE_MODE[r.resolve_mode], resolverOrg: r.resolver_org, resolverName: r.resolver_name,
+    resolverPhone: contact ? r.resolver_phone : (r.resolver_phone ? '•••' : ''),
+    ...Object.fromEntries(Object.entries(WORK_TIMES).map(([k, col]) => [k, r[col] || null])),
+    spareTag: r.spare_asset_tag || r.spare_tag_text || '', spareEquipmentId: r.spare_equipment_id || null, spareName: r.spare_name || '',
+    permanentDocNo: r.permanent_doc_no, cause: r.cause, remark: contact ? r.remark : '', remoteTool: r.remote_tool, hasServiceSheet: r.has_service_sheet,
+    callbackHours: r.callback_hours, callbackDue: r.callback_hours ? new Date(new Date(r.created_at).getTime() + r.callback_hours * 3600000) : null,
+    sameAsTicketId: r.same_as_ticket_id, sameAsTicketNo: r.same_as_no || '',
+    approvedAt: r.approved_at, approvedName: r.approved_name || '', durations: durations(r),
+  },
   createdAt: r.created_at, updatedAt: r.updated_at, assignedAt: r.assigned_at, resolvedAt: r.resolved_at, closedAt: r.closed_at,
   nextStatuses: TICKET_NEXT[r.status] || [],
 });
@@ -200,6 +264,7 @@ export function createPublicTicketRouter({ ok, ApiError, audit }) {
       assetTag: t.asset_tag || t.asset_tag_text, equipmentName: t.equipment_name, locationName: t.location_name,
       createdAt: t.created_at, resolvedAt: t.resolved_at, resolution: ['RESOLVED', 'CLOSED'].includes(t.status) ? scrub(t.resolution) : '',
       timeline: steps.map((x) => ({ note: x.note, at: x.created_at })),
+      flow: simpleFlow(t),
       tips: t.ai_suggestion?.tips || [],
     });
   });
@@ -214,6 +279,8 @@ export function createTicketRouter({ ok, ApiError, audit, inScope }) {
   const need = (fn, msg) => (req, _res, next) => (fn(req.user) ? next() : next(new ApiError(403, 'FORBIDDEN', msg)));
   const read = need(canRead, 'ไม่มีสิทธิ์ดูใบแจ้งปัญหา');
   const handle = need(canHandle, 'เฉพาะผู้รับเรื่อง/ผู้ดูแลอุปกรณ์');
+  // อนุมัติปิดงาน (Approve คำตอบ): ผู้ดูแลระบบหรือผู้จัดการครุภัณฑ์
+  const canApprove = (u) => u.role === 'admin' || u.role === 'asset_manager';
   const scope = (user, params) => {
     if (!user.province_ids) return 'true';
     params.push(user.province_ids, user.id);
@@ -229,7 +296,8 @@ export function createTicketRouter({ ok, ApiError, audit, inScope }) {
 
   r.get('/meta', read, (req, res) => ok(req, res, {
     statuses: TICKET_STATUS, next: TICKET_NEXT, categories: TICKET_CATEGORIES, priorities: TICKET_PRIORITY, channels: CHANNEL_TH,
-    canHandle: canHandle(req.user), canRotate: hasPerm(req.user, 'equipment.write'),
+    resolveModes: RESOLVE_MODE, remoteTools: REMOTE_TOOLS,
+    canHandle: canHandle(req.user), canRotate: hasPerm(req.user, 'equipment.write'), canApprove: canApprove(req.user),
   }));
 
   r.get('/stats', read, async (req, res) => {
@@ -358,6 +426,19 @@ export function createTicketRouter({ ok, ApiError, audit, inScope }) {
       if (b.resolution !== undefined) set('resolution', resolution);
       if (status !== t.status) {
         if (status === 'RESOLVED' && resolution.length < 3) throw new ApiError(422, 'VALIDATION_ERROR', 'บันทึกวิธีแก้ไขก่อนปิดเรื่อง');
+        if (status === 'RESOLVED') {
+          const miss = [];
+          if (hasAppt(t.resolve_mode) && !(t.appt_start_at && t.appt_done_at)) miss.push('วัน/เวลาเริ่มและเสร็จตามนัด');
+          if (hasSpare(t.resolve_mode) && !((t.spare_equipment_id || t.spare_tag_text) && t.spare_placed_at)) miss.push('เครื่อง Spare และเวลาที่วาง');
+          if (miss.length) throw new ApiError(422, 'VALIDATION_ERROR', `${RESOLVE_MODE[t.resolve_mode]}: บันทึก${miss.join(' และ ')}ในแบบฟอร์มแก้ปัญหาก่อน`);
+          if (!t.fixed_at) set('fixed_at', new Date());
+        }
+        if (status === 'CLOSED') {
+          if (!canApprove(req.user)) throw new ApiError(403, 'FORBIDDEN', 'ปิดงาน (อนุมัติคำตอบ) ได้เฉพาะผู้ดูแลระบบหรือผู้จัดการครุภัณฑ์');
+          if (hasSpare(t.resolve_mode) && !t.device_returned_at && !t.permanent_approved_at) throw new ApiError(422, 'VALIDATION_ERROR', 'ยังไม่ได้นำเครื่องที่ส่งซ่อมคืนและเก็บเครื่อง Spare กลับ (หรือบันทึกอนุมัติเปลี่ยนทดแทนถาวร)');
+          if (!t.user_confirmed_at) throw new ApiError(422, 'VALIDATION_ERROR', 'ยังไม่ได้บันทึกการยืนยันผลกับผู้แจ้ง');
+          set('approved_at', new Date()); set('approved_by', req.user.id);
+        }
         if (status === 'CANCELLED' && s(b.note).length < 3) throw new ApiError(422, 'VALIDATION_ERROR', 'ระบุเหตุผลที่ยกเลิก');
         set('status', status);
         if (status === 'RESOLVED') set('resolved_at', new Date());
@@ -374,6 +455,90 @@ export function createTicketRouter({ ok, ApiError, audit, inScope }) {
         before: { status: t.status, assignedTo: t.assigned_to, category: t.category, priority: t.priority },
         after: { status: after.status, assignedTo: after.assigned_to, category: after.category, priority: after.priority } });
       return after;
+    });
+    ok(req, res, toApi(out));
+  });
+
+  /** แบบฟอร์มแก้ปัญหา: รูปแบบการแก้ ผู้แก้ เวลาแต่ละขั้น เครื่อง Spare สาเหตุ วิธีแก้ หมายเหตุ
+   *  ส่งเฉพาะช่องที่เปลี่ยน · เวลาที่บันทึกครั้งแรกจะลงไทม์ไลน์ให้อัตโนมัติ · กันแก้ทับด้วย rowVersion */
+  r.put('/:id/work', handle, async (req, res) => {
+    const b = req.body || {};
+    const out = await tx(async (c) => {
+      const t = await getOne(c, req, req.params.id);
+      if (b.rowVersion !== undefined && Number(b.rowVersion) !== t.row_version) throw new ApiError(409, 'VERSION_CONFLICT', 'มีผู้อื่นแก้ใบแจ้งนี้ก่อนหน้า กรุณาโหลดใหม่');
+      if (['CLOSED', 'CANCELLED'].includes(t.status)) throw new ApiError(409, 'TICKET_CLOSED', 'ใบแจ้งนี้ปิดแล้ว แก้แบบฟอร์มไม่ได้');
+      const errors = [], sets = [], vals = [t.ticket_id], notes = [], changed = {};
+      const set = (col, v, key) => { vals.push(v); sets.push(`${col}=$${vals.length}`); if (key) changed[key] = true; };
+      const txt = (key, col, max) => { if (b[key] === undefined) return; const v = s(b[key]); if (v.length > max) errors.push(`${key} ยาวเกิน ${max} ตัวอักษร`); else if (v !== (t[col] || '')) set(col, v, key); };
+      if (b.mode !== undefined && b.mode !== t.resolve_mode) {
+        if (!RESOLVE_MODE[b.mode]) errors.push('รูปแบบการแก้ปัญหาไม่ถูกต้อง');
+        else { set('resolve_mode', b.mode, 'mode'); notes.push(['STATUS', `รูปแบบการแก้: ${RESOLVE_MODE[b.mode]}`]); }
+      }
+      txt('resolverOrg', 'resolver_org', 200); txt('resolverName', 'resolver_name', 150); txt('cause', 'cause', 2000); txt('remark', 'remark', 2000);
+      txt('permanentDocNo', 'permanent_doc_no', 60);
+      if (b.resolverPhone !== undefined) { if (!PHONE_RE.test(s(b.resolverPhone))) errors.push('เบอร์โทรผู้แก้ปัญหาไม่ถูกรูปแบบ'); else txt('resolverPhone', 'resolver_phone', 40); }
+      if (b.remoteTool !== undefined) { const v = s(b.remoteTool); if (v && !REMOTE_TOOLS.includes(v)) errors.push('โปรแกรมรีโมทไม่ถูกต้อง'); else if (v !== t.remote_tool) set('remote_tool', v, 'remoteTool'); }
+      if (b.hasServiceSheet !== undefined && !!b.hasServiceSheet !== t.has_service_sheet) set('has_service_sheet', !!b.hasServiceSheet, 'hasServiceSheet');
+      if (b.callbackHours !== undefined) {
+        const v = b.callbackHours === null || b.callbackHours === '' ? null : Number(b.callbackHours);
+        if (v !== null && !(Number.isInteger(v) && v >= 1 && v <= 720)) errors.push('เวลาแจ้งกลับผู้แจ้ง 1–720 ชั่วโมง');
+        else if (v !== t.callback_hours) set('callback_hours', v, 'callbackHours');
+      }
+      if (b.resolution !== undefined) { const v = s(b.resolution); if (v.length > 2000) errors.push('วิธีแก้ไขยาวเกิน 2000 ตัวอักษร'); else if (v !== t.resolution) set('resolution', v, 'resolution'); }
+      // เวลาแต่ละขั้น
+      const now = Date.now() + 5 * 60000;
+      const times = {};
+      for (const [k, col] of Object.entries(WORK_TIMES)) {
+        times[k] = t[col] ? new Date(t[col]) : null;
+        if (b[k] === undefined) continue;
+        if (b[k] === null || b[k] === '') { if (t[col]) { set(col, null, k); times[k] = null; } continue; }
+        const d = new Date(String(b[k]));
+        if (Number.isNaN(d.getTime())) { errors.push(`${WORK_TIME_TH[k]}: วันเวลาไม่ถูกต้อง`); continue; }
+        if (k !== 'apptStartAt' && d.getTime() > now) { errors.push(`${WORK_TIME_TH[k]}: ต้องไม่เป็นเวลาในอนาคต`); continue; }
+        if (d < new Date(t.created_at) - 60000) { errors.push(`${WORK_TIME_TH[k]}: ก่อนเวลารับแจ้งไม่ได้`); continue; }
+        times[k] = d;
+        if (!t[col] || new Date(t[col]).getTime() !== d.getTime()) {
+          set(col, d, k);
+          if (!t[col]) notes.push(['STATUS', `${WORK_TIME_TH[k]} ${d.toLocaleString('th-TH', { timeZone: 'Asia/Bangkok', dateStyle: 'short', timeStyle: 'short' })}`]);
+        }
+      }
+      const order = [['vendorNotifiedAt', 'workStartedAt'], ['workStartedAt', 'fixedAt'], ['apptStartAt', 'apptDoneAt'], ['sparePlacedAt', 'deviceReturnedAt'], ['fixedAt', 'userConfirmedAt']];
+      for (const [a, z] of order) if (times[a] && times[z] && times[z] < times[a]) errors.push(`${WORK_TIME_TH[z]} ต้องไม่ก่อน${WORK_TIME_TH[a]}`);
+      if (times.apptDoneAt && times.apptDoneAt.getTime() > now) errors.push('ดำเนินการตามนัดเสร็จ: ต้องไม่เป็นเวลาในอนาคต');
+      // เครื่อง Spare: หาในทะเบียน (ตามสิทธิ์จังหวัด) ไม่พบก็บันทึกเลขที่กรอกไว้
+      if (b.spareTag !== undefined) {
+        const tag = s(b.spareTag).slice(0, 60);
+        const cur = t.spare_asset_tag || t.spare_tag_text || '';
+        if (tag.toLowerCase() !== cur.toLowerCase()) {
+          let se = null;
+          if (tag) {
+            se = (await c.query(`${EQ_BRIEF} WHERE lower(e.asset_tag)=lower($1) ORDER BY e.created_at LIMIT 1`, [tag])).rows[0];
+            if (se && req.user.province_ids && !inScope(req.user, se.province_id)) se = null;
+            if (se && se.equipment_id === t.equipment_id) errors.push('เครื่อง Spare ต้องไม่ใช่เครื่องที่แจ้งปัญหา');
+          }
+          set('spare_equipment_id', se?.equipment_id || null, 'spareTag'); set('spare_tag_text', se ? '' : tag);
+          if (tag) notes.push(['STATUS', `เครื่อง Spare: ${se ? se.asset_tag : tag}${se ? '' : ' (ไม่พบในทะเบียน)'}`]);
+        }
+      }
+      if (b.sameAsTicketNo !== undefined) {
+        const no = s(b.sameAsTicketNo).toUpperCase().slice(0, 30);
+        if (no !== (t.same_as_no || '')) {
+          let id = null;
+          if (no) {
+            const o = (await c.query('SELECT ticket_id, province_id, created_by FROM service_tickets WHERE upper(ticket_no)=$1', [no])).rows[0];
+            if (!o || (req.user.province_ids && !inScope(req.user, o.province_id) && o.created_by !== req.user.id)) errors.push(`ไม่พบใบแจ้งเลขที่ ${no}`);
+            else if (o.ticket_id === t.ticket_id) errors.push('อ้างถึงใบแจ้งตัวเองไม่ได้');
+            else id = o.ticket_id;
+          }
+          set('same_as_ticket_id', id, 'sameAsTicketNo');
+        }
+      }
+      if (errors.length) throw new ApiError(422, 'VALIDATION_ERROR', errors.join(' · '), errors.map((m) => ({ message: m })));
+      if (!sets.length) throw new ApiError(400, 'NO_CHANGE', 'ไม่มีอะไรเปลี่ยน');
+      await c.query(`UPDATE service_tickets SET ${sets.join(',')}, updated_at=now(), row_version=row_version+1 WHERE ticket_id=$1`, vals);
+      for (const [kind, note] of notes) await c.query('INSERT INTO service_ticket_notes (ticket_id, kind, note, created_by) VALUES ($1,$2,$3,$4)', [t.ticket_id, kind, note, req.user.id]);
+      await audit(c, req, { action: 'UPDATE', entity: 'ServiceTicket', recordId: t.ticket_id, target: t.ticket_no, detail: { work: Object.keys(changed) } });
+      return getOne(c, req, t.ticket_id);
     });
     ok(req, res, toApi(out));
   });

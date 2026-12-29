@@ -1631,7 +1631,7 @@ async function ticketList(h) {
   main(`<div class="page-h"><h1>แจ้งปัญหาเครื่อง</h1></div>
     ${meta.canHandle ? tkTabs('queue') : ''}
     <div class="airow">${chip('OPEN', 'งานค้างทั้งหมด', stats.data.open)}${chip('NEW', 'รอรับเรื่อง', st.NEW)}${chip('IN_PROGRESS', 'กำลังดำเนินการ', st.IN_PROGRESS)}
-      ${chip('WAITING', 'รออะไหล่/ผู้ใช้', st.WAITING)}${chip('RESOLVED', 'แก้ไขแล้ว', st.RESOLVED)}${chip('CLOSED', 'ปิดงาน', st.CLOSED)}</div>
+      ${chip('WAITING', 'รออะไหล่/ผู้ใช้', st.WAITING)}${chip('RESOLVED', isCentral() ? 'รออนุมัติปิดงาน' : 'แก้ไขแล้ว รออนุมัติ', st.RESOLVED)}${chip('CLOSED', 'ปิดงาน', st.CLOSED)}</div>
     <form id="tkF" class="airow"><input id="tkQ" value="${esc(term)}" placeholder="ค้นหาเลขที่ใบแจ้ง เลขครุภัณฑ์ ชื่อผู้แจ้ง อาการ" style="flex:1;min-width:220px">
       ${meta.canHandle ? `<label><input type="checkbox" id="tkMine" ${mine ? 'checked' : ''}> เฉพาะงานของฉัน</label>` : ''}<button type="submit">ค้นหา</button></form>
     ${isCentral() && 'Notification' in window && Notification.permission === 'default' ? '<div class="alert">รับแจ้งเตือนบนเดสก์ท็อปเมื่อมีใบแจ้งใหม่ แม้เปิดหน้าอื่นอยู่ <button type="button" id="tkNotif">เปิดการแจ้งเตือน</button></div>' : ''}
@@ -1733,8 +1733,169 @@ async function ticketNew(h) {
   $('tkTag').focus();
 }
 
+// ---- แบบฟอร์มแก้ปัญหาและ Flow การแก้ไข
+const dtLocal = (d) => { if (!d) return ''; const x = new Date(d); const p = (n) => String(n).padStart(2, '0'); return `${x.getFullYear()}-${p(x.getMonth() + 1)}-${p(x.getDate())}T${p(x.getHours())}:${p(x.getMinutes())}`; };
+const fmtMin = (m) => { if (m === null || m === undefined) return '–'; const d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60), mm = m % 60; return [d ? `${d} วัน` : '', h ? `${h} ชม.` : '', `${mm} นาที`].filter(Boolean).join(' '); };
+const tkAppt = (m) => m === 'APPOINTMENT' || m === 'APPOINTMENT_SPARE';
+const tkSpare = (m) => m === 'SPARE' || m === 'APPOINTMENT_SPARE';
+/** ขั้นตอนตามรูปแบบการแก้: รับแจ้ง → รับเรื่อง → แจ้งผู้รับผิดชอบ → (นัดหมาย) → เริ่มแก้ → (วาง Spare) → แก้เสร็จ → (นำเครื่องคืน/เก็บ Spare) → ยืนยันกับผู้แจ้ง → อนุมัติปิดงาน */
+function tkFlowSteps(t) {
+  const w = t.work, m = w.mode;
+  return [
+    ['รับแจ้ง', t.createdAt], ['รับเรื่อง', t.assignedAt], ['แจ้งผู้รับผิดชอบ', w.vendorNotifiedAt],
+    ...(tkAppt(m) ? [['นัดเข้าดำเนินการ', w.apptStartAt]] : []),
+    ['เริ่มแก้ปัญหา', w.workStartedAt],
+    ...(tkSpare(m) ? [['วางเครื่อง Spare', w.sparePlacedAt]] : []),
+    ['แก้ปัญหาเสร็จ', w.fixedAt || t.resolvedAt],
+    ...(tkSpare(m) ? [[w.permanentApprovedAt && !w.deviceReturnedAt ? 'อนุมัติเปลี่ยนถาวร' : 'นำเครื่องคืน/เก็บ Spare', w.deviceReturnedAt || w.permanentApprovedAt]] : []),
+    ['ยืนยันผลกับผู้แจ้ง', w.userConfirmedAt], ['อนุมัติปิดงาน', w.approvedAt],
+  ];
+}
+function tkFlowHtml(t) {
+  const steps = tkFlowSteps(t);
+  const cur = steps.findIndex((x) => !x[1]);
+  return `<ol class="tk-flow">${steps.map(([label, at], i) => `<li class="${at ? 'done' : i === cur ? 'cur' : ''}"><b>${esc(label)}</b><span>${at ? fmtDT(at) : i === cur ? 'ขั้นถัดไป' : ''}</span></li>`).join('')}</ol>`;
+}
+function tkWorkForm(t, meta, editable) {
+  const w = t.work, m = w.mode;
+  const dis = editable ? '' : 'disabled';
+  const tm = (k, label, extra = '') => `<label class="wk-f">${esc(label)}<span class="wk-in"><input type="datetime-local" data-wt="${k}" value="${dtLocal(w[k])}" ${dis}>${editable ? `<button type="button" class="mini" data-now="${k}" title="ใส่เวลาปัจจุบัน">ตอนนี้</button>` : ''}</span>${extra}</label>`;
+  const d = w.durations;
+  return `<div class="cmp-card" style="margin-top:12px" id="wkCard"><h3>แบบฟอร์มแก้ปัญหา</h3>
+    ${tkFlowHtml(t)}
+    <div class="wk-grid">
+      <label class="wk-f wk-wide">รูปแบบการแก้ปัญหา (สถานะ Call)<select id="wkMode" ${dis}>${Object.entries(meta.resolveModes).map(([k, v]) => `<option value="${k}" ${k === m ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label>
+      <label class="wk-f">หน่วยงาน/บริษัทผู้แก้ปัญหา<input id="wkOrg" maxlength="200" value="${esc(w.resolverOrg)}" placeholder="เช่น SD หรือชื่อบริษัทผู้รับจ้าง MA" ${dis}></label>
+      <label class="wk-f">ผู้แก้ปัญหา (ช่าง)<input id="wkName" maxlength="150" value="${esc(w.resolverName)}" ${dis}></label>
+      <label class="wk-f">โทรศัพท์ผู้แก้ปัญหา<input id="wkPhone" maxlength="40" value="${esc(w.resolverPhone)}" ${dis}></label>
+      <label class="wk-f">แจ้งกลับผู้แจ้งภายใน (ชั่วโมง)<input id="wkCb" type="number" min="1" max="720" value="${w.callbackHours ?? ''}" placeholder="ไม่ระบุ" ${dis}>${w.callbackDue ? `<small class="${!w.userConfirmedAt && new Date(w.callbackDue) < new Date() ? 'bad' : 'note'}">ครบกำหนด ${fmtDT(w.callbackDue)}</small>` : ''}</label>
+    </div>
+    <h4>เวลาดำเนินการ</h4>
+    <div class="wk-grid">
+      ${tm('vendorNotifiedAt', 'แจ้งผู้รับผิดชอบ')}${tm('workStartedAt', 'เริ่มแก้ปัญหา')}
+      <div class="wk-sub ${tkAppt(m) ? '' : 'hide'}" data-for="appt"><b>Call นัด</b>${tm('apptStartAt', 'นัดเข้าดำเนินการ (เริ่ม)')}${tm('apptDoneAt', 'ดำเนินการตามนัดเสร็จ')}<div class="note">ใช้เวลาตามนัด ${fmtMin(d.appointment)}</div></div>
+      <div class="wk-sub ${tkSpare(m) ? '' : 'hide'}" data-for="spare"><b>วางเครื่อง Spare</b>
+        <label class="wk-f">เลขครุภัณฑ์เครื่อง Spare<input id="wkSpare" maxlength="60" value="${esc(w.spareTag)}" placeholder="เช่น Spare-CPU-xxx" ${dis}>${w.spareEquipmentId ? `<small class="note"><a href="#/equipment/${w.spareEquipmentId}">${esc(w.spareName || 'เปิดทะเบียน')}</a></small>` : w.spareTag ? '<small class="note">ไม่พบในทะเบียน (บันทึกตามที่กรอก)</small>' : ''}</label>
+        ${tm('sparePlacedAt', 'วางเครื่อง Spare')}${tm('deviceReturnedAt', 'นำเครื่องที่ส่งซ่อมคืน / เก็บ Spare กลับ')}
+        ${tm('permanentApprovedAt', 'อนุมัติเปลี่ยนทดแทนถาวร (ถ้ามี)')}
+        <label class="wk-f">เลขที่เอกสารขออนุมัติเปลี่ยนทดแทนถาวร<input id="wkDoc" maxlength="60" value="${esc(w.permanentDocNo)}" ${dis}></label>
+        <div class="note">ใช้เวลาวาง Spare ${fmtMin(d.spare)}</div></div>
+      ${tm('fixedAt', 'แก้ปัญหาเสร็จ')}${tm('userConfirmedAt', 'ติดต่อผู้แจ้งยืนยันผลแล้ว')}
+    </div>
+    <h4>ผลการแก้ไข</h4>
+    <div class="wk-grid">
+      <label class="wk-f">โปรแกรมรีโมท<select id="wkRemote" ${dis}><option value="">ไม่ใช้</option>${meta.remoteTools.map((x) => `<option ${x === w.remoteTool ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></label>
+      <label class="wk-f">ใบ Service<span class="wk-in"><label><input type="radio" name="wkSheet" value="1" ${w.hasServiceSheet ? 'checked' : ''} ${dis}> มีใบ Service</label><label><input type="radio" name="wkSheet" value="0" ${w.hasServiceSheet ? '' : 'checked'} ${dis}> ไม่มี</label></span></label>
+      <label class="wk-f">เป็นปัญหาเดียวกับใบแจ้งเลขที่<input id="wkSame" maxlength="30" value="${esc(w.sameAsTicketNo)}" placeholder="SR-…" ${dis}>${w.sameAsTicketId ? `<small><a href="#/tickets/${w.sameAsTicketId}">เปิดใบ ${esc(w.sameAsTicketNo)}</a></small>` : ''}</label>
+      <label class="wk-f wk-wide">สาเหตุ<textarea id="wkCause" rows="2" maxlength="2000" ${dis}>${esc(w.cause)}</textarea></label>
+      <label class="wk-f wk-wide">การแก้ปัญหา <small class="note">(ผู้แจ้งเห็นข้อความนี้ · ต้องกรอกก่อนกด "แก้ไขแล้ว")</small><textarea id="wkRes" rows="3" maxlength="2000" ${dis}>${esc(t.resolution || '')}</textarea></label>
+      <label class="wk-f wk-wide">หมายเหตุ <small class="note">(ภายใน)</small><textarea id="wkRemark" rows="2" maxlength="2000" ${dis}>${esc(w.remark)}</textarea></label>
+    </div>
+    <div class="wk-dur"><span>รับแจ้ง → แจ้งผู้รับผิดชอบ <b>${fmtMin(d.toVendor)}</b></span><span>→ เริ่มแก้ <b>${fmtMin(d.toStart)}</b></span><span>เริ่มแก้ → เสร็จ <b>${fmtMin(d.work)}</b></span><span>รวมรับแจ้ง → เสร็จ <b>${fmtMin(d.total)}</b></span></div>
+    ${w.approvedAt ? `<div class="note">อนุมัติปิดงานโดย ${esc(w.approvedName)} · ${fmtDT(w.approvedAt)}</div>` : ''}
+    ${editable ? '<div class="airow"><button type="button" class="primary" id="wkSave">บันทึกแบบฟอร์ม</button><span id="wkErr"></span></div>' : ''}
+  </div>`;
+}
+
+/** ขั้นตอนของผู้รับเรื่อง/ช่าง: แต่ละขั้นมีเฉพาะช่องของขั้นนั้น · status = สถานะใบที่ตั้งให้อัตโนมัติเมื่อบันทึกขั้น */
+function tkWizSteps(t) {
+  const w = t.work, m = w.mode, closedLike = ['RESOLVED', 'CLOSED'].includes(t.status);
+  return [
+    { key: 'take', label: 'รับเรื่อง ส่งต่อผู้แก้', done: !!w.vendorNotifiedAt, fields: ['mode', 'resolverOrg', 'resolverName', 'resolverPhone', 'vendorNotifiedAt', 'callbackHours'],
+      sum: () => `${esc(w.modeName)}${w.resolverOrg ? ` · ${esc(w.resolverOrg)}` : ''}${w.resolverName ? ` · ${esc(w.resolverName)}` : ''}` },
+    ...(tkAppt(m) ? [{ key: 'appt', label: 'นัดหมายช่าง', done: !!w.apptStartAt, fields: ['apptStartAt'], sum: () => `นัด ${fmtDT(w.apptStartAt)}` }] : []),
+    { key: 'work', label: 'ดำเนินการแก้ไข', done: !!w.workStartedAt && (!tkSpare(m) || !!w.sparePlacedAt) && (!tkAppt(m) || !!w.apptDoneAt),
+      fields: ['workStartedAt', ...(tkAppt(m) ? ['apptDoneAt'] : []), ...(tkSpare(m) ? ['spareTag', 'sparePlacedAt'] : []), 'remoteTool'], status: 'IN_PROGRESS',
+      sum: () => `เริ่ม ${fmtDT(w.workStartedAt)}${tkSpare(m) && w.spareTag ? ` · Spare ${esc(w.spareTag)}` : ''}` },
+    { key: 'fix', label: 'แก้ไขเสร็จ', done: closedLike, fields: ['cause', 'resolution', 'fixedAt', 'hasServiceSheet', 'sameAsTicketNo'], status: 'RESOLVED',
+      sum: () => esc((t.resolution || '').slice(0, 90)) },
+    ...(tkSpare(m) ? [{ key: 'return', label: 'คืนเครื่อง/เก็บ Spare', done: !!(w.deviceReturnedAt || w.permanentApprovedAt), fields: ['deviceReturnedAt', 'permanentApprovedAt', 'permanentDocNo'],
+      sum: () => (w.deviceReturnedAt ? `คืนเครื่อง ${fmtDT(w.deviceReturnedAt)}` : `อนุมัติเปลี่ยนถาวร ${esc(w.permanentDocNo)}`) }] : []),
+    { key: 'confirm', label: 'โทรยืนยันผลกับผู้แจ้ง', done: !!w.userConfirmedAt, fields: ['userConfirmedAt'], sum: () => fmtDT(w.userConfirmedAt) },
+    { key: 'approve', label: 'Central Admin อนุมัติปิดงาน', done: !!w.approvedAt, fields: [], sum: () => `${esc(w.approvedName)} · ${fmtDT(w.approvedAt)}` },
+  ];
+}
+const WK_FIELD = {
+  mode: ['รูปแบบการแก้ปัญหา', 'mode'], resolverOrg: ['หน่วยงาน/บริษัทผู้แก้ปัญหา', 'text', 200, 'เช่น SD หรือบริษัทผู้รับจ้าง MA'], resolverName: ['ผู้แก้ปัญหา (ช่าง)', 'text', 150],
+  resolverPhone: ['โทรศัพท์ผู้แก้ปัญหา', 'text', 40], callbackHours: ['แจ้งกลับผู้แจ้งภายใน (ชั่วโมง)', 'num'],
+  vendorNotifiedAt: ['เวลาที่แจ้งผู้รับผิดชอบ', 'time'], apptStartAt: ['วัน/เวลานัดช่างเข้าดำเนินการ', 'time'], apptDoneAt: ['ดำเนินการตามนัดเสร็จ', 'time'],
+  workStartedAt: ['เวลาเริ่มแก้ปัญหา', 'time'], spareTag: ['เลขครุภัณฑ์เครื่อง Spare ที่วางให้', 'text', 60, 'เช่น Spare-CPU-xxx'], sparePlacedAt: ['เวลาที่วางเครื่อง Spare', 'time'],
+  remoteTool: ['โปรแกรมรีโมท', 'remote'], cause: ['สาเหตุ', 'area'], resolution: ['การแก้ปัญหา (ผู้แจ้งเห็นข้อความนี้)', 'area'], fixedAt: ['เวลาที่แก้ปัญหาเสร็จ', 'time'],
+  hasServiceSheet: ['ใบ Service', 'sheet'], sameAsTicketNo: ['เป็นปัญหาเดียวกับใบแจ้งเลขที่ (ถ้ามี)', 'text', 30, 'SR-…'],
+  deviceReturnedAt: ['นำเครื่องที่ส่งซ่อมคืน / เก็บ Spare กลับ', 'time'], permanentApprovedAt: ['หรือ: อนุมัติเปลี่ยนทดแทนถาวรเมื่อ', 'time'], permanentDocNo: ['เลขที่เอกสารขออนุมัติเปลี่ยนถาวร', 'text', 60],
+  userConfirmedAt: ['เวลาที่ติดต่อผู้แจ้งยืนยันผลแล้ว', 'time'],
+};
+function wkFieldHtml(k, t, meta, prefillNow) {
+  const [label, kind, max, ph] = WK_FIELD[k], w = t.work;
+  const cur = k === 'resolution' ? t.resolution || '' : w[k];
+  const id = `wz_${k}`;
+  if (kind === 'mode') return `<fieldset class="wz-modes"><legend>${label}</legend>${Object.entries(meta.resolveModes).map(([v, n]) => `<label class="wz-mode"><input type="radio" name="${id}" value="${v}" ${v === w.mode ? 'checked' : ''}><span>${esc(n)}</span></label>`).join('')}</fieldset>`;
+  if (kind === 'time') return `<label class="wk-f">${label}<span class="wk-in"><input type="datetime-local" id="${id}" value="${dtLocal(cur) || (prefillNow ? dtLocal(new Date()) : '')}"><button type="button" class="mini" data-nowfor="${id}">ตอนนี้</button></span></label>`;
+  if (kind === 'area') return `<label class="wk-f wk-wide">${label}<textarea id="${id}" rows="3" maxlength="2000">${esc(cur || '')}</textarea></label>`;
+  if (kind === 'num') return `<label class="wk-f">${label}<input id="${id}" type="number" min="1" max="720" value="${cur ?? ''}" placeholder="ไม่ระบุ"></label>`;
+  if (kind === 'remote') return `<label class="wk-f">${label}<select id="${id}"><option value="">ไม่ใช้</option>${meta.remoteTools.map((x) => `<option ${x === cur ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></label>`;
+  if (kind === 'sheet') return `<label class="wk-f">${label}<select id="${id}"><option value="0">ไม่มีใบ Service</option><option value="1" ${cur ? 'selected' : ''}>มีใบ Service</option></select></label>`;
+  return `<label class="wk-f">${label}<input id="${id}" maxlength="${max}" value="${esc(cur === '•••' ? '' : cur || '')}" placeholder="${esc(ph || '')}"></label>`;
+}
+function wkReadFields(keys, t) {
+  const w = t.work, body = {};
+  for (const k of keys) {
+    const kind = WK_FIELD[k][1], el = document.getElementById(`wz_${k}`);
+    if (kind === 'mode') { const v = document.querySelector(`input[name="wz_${k}"]:checked`)?.value; if (v && v !== w.mode) body.mode = v; continue; }
+    if (!el) continue;
+    const v = el.value.trim();
+    if (kind === 'time') { if (v !== dtLocal(w[k])) body[k] = v ? new Date(v).toISOString() : null; }
+    else if (kind === 'num') { if (v !== String(w[k] ?? '')) body[k] = v === '' ? null : Number(v); }
+    else if (kind === 'sheet') { if ((v === '1') !== w[k]) body[k] = v === '1'; }
+    else if (k === 'resolution') { if (v !== (t.resolution || '')) body.resolution = v; }
+    else if (!(k === 'resolverPhone' && w[k] === '•••') && v !== (w[k] || '')) body[k] = v;
+  }
+  return body;
+}
+let tkWizOpen = null, tkWizFull = false;
+function tkWizardHtml(t, meta) {
+  const steps = tkWizSteps(t);
+  const cur = steps.findIndex((x) => !x.done);
+  const open = tkWizOpen && steps.some((x) => x.key === tkWizOpen) ? tkWizOpen : steps[cur]?.key;
+  return `<div class="cmp-card wz" style="margin-top:12px"><div class="wz-h"><h3>ขั้นตอนแก้ปัญหา</h3><button type="button" class="mini" id="wzFull">${tkWizFull ? 'กลับเป็นทีละขั้น' : 'แสดงฟอร์มทุกช่อง'}</button></div>
+    <ol class="wz-steps">${steps.map((x, i) => {
+      const isOpen = x.key === open && x.fields.length;
+      return `<li class="${x.done ? 'done' : i === cur ? 'cur' : 'todo'} ${isOpen ? 'open' : ''}">
+        <div class="wz-row"><span class="wz-dot">${x.done ? '✓' : i + 1}</span><b>${esc(x.label)}</b>
+          ${x.done ? `<span class="note wz-sum">${x.sum()}</span>` : i === cur ? '<span class="badge">ขั้นปัจจุบัน</span>' : ''}
+          ${x.fields.length && !isOpen && (x.done || i === cur) ? `<button type="button" class="mini" data-wzopen="${x.key}">${x.done ? 'แก้ไข' : 'เปิด'}</button>` : ''}</div>
+        ${isOpen ? `<div class="wz-body"><div class="wk-grid">${x.fields.map((k) => wkFieldHtml(k, t, meta, !x.done)).join('')}</div>
+          <div class="airow"><button type="button" class="primary" data-wzsave="${x.key}">${x.key === 'fix' && !x.done ? 'บันทึกและแจ้งว่าแก้เสร็จ' : x.done ? 'บันทึกการแก้ไข' : 'บันทึกขั้นนี้'}</button><span id="wzErr"></span></div></div>` : ''}
+        ${x.key === 'approve' && !x.done && i === cur ? `<div class="note wz-body">${meta.canApprove ? 'ตรวจสรุปด้านบนแล้วกด "อนุมัติปิดงาน"' : 'รอ Central Admin ตรวจและอนุมัติปิดงาน'}</div>` : ''}
+      </li>`;
+    }).join('')}</ol></div>`;
+}
+/** หน้าสรุปให้ Central Admin ตรวจก่อนอนุมัติปิดงาน */
+function tkApproveHtml(t) {
+  const w = t.work, d = w.durations;
+  const checks = [
+    ['บันทึกการแก้ปัญหาแล้ว', (t.resolution || '').length >= 3],
+    ...(tkAppt(w.mode) ? [['มีเวลานัดและเวลาที่ดำเนินการตามนัดเสร็จ', !!(w.apptStartAt && w.apptDoneAt)]] : []),
+    ...(tkSpare(w.mode) ? [['นำเครื่องที่ส่งซ่อมคืนและเก็บ Spare กลับแล้ว (หรืออนุมัติเปลี่ยนถาวร)', !!(w.deviceReturnedAt || w.permanentApprovedAt)]] : []),
+    ['ติดต่อผู้แจ้งยืนยันผลแล้ว', !!w.userConfirmedAt],
+  ];
+  const ready = checks.every((x) => x[1]);
+  const row = (k, v) => `<tr><th>${k}</th><td>${v || '<span class="note">–</span>'}</td></tr>`;
+  return `<div class="cmp-card apv ${ready ? 'ok' : 'warn'}" style="margin-top:12px"><h3>สรุปเพื่ออนุมัติปิดงาน</h3>
+    <table class="kv">${row('เครื่อง', t.equipment ? `${esc(t.equipment.assetTag)} ${esc(t.equipment.equipmentName || '')} · ${esc(t.equipment.locationName || '')}` : esc(t.assetTagText))}
+      ${row('อาการที่แจ้ง', esc(t.symptom))}${row('รูปแบบการแก้', esc(w.modeName))}${row('ผู้แก้ปัญหา', [w.resolverOrg, w.resolverName].filter(Boolean).map(esc).join(' · '))}
+      ${row('สาเหตุ', esc(w.cause))}${row('การแก้ปัญหา', esc(t.resolution))}
+      ${tkSpare(w.mode) ? row('เครื่อง Spare', `${esc(w.spareTag)} · วาง ${fmtDT(w.sparePlacedAt)} · คืน ${fmtDT(w.deviceReturnedAt)}${w.permanentDocNo ? ` · เปลี่ยนถาวร ${esc(w.permanentDocNo)}` : ''}`) : ''}
+      ${row('ระยะเวลา', `รับแจ้ง → เริ่มแก้ ${fmtMin(d.toVendor !== null && d.toStart !== null ? d.toVendor + d.toStart : d.toStart)} · แก้ ${fmtMin(d.work)} · รวม ${fmtMin(d.total)}${tkSpare(w.mode) ? ` · วาง Spare ${fmtMin(d.spare)}` : ''}`)}</table>
+    <ul class="apv-check">${checks.map(([k, okv]) => `<li class="${okv ? 'okc' : 'noc'}">${okv ? '✓' : '✗'} ${esc(k)}</li>`).join('')}</ul>
+    <textarea id="apvNote" rows="2" maxlength="2000" placeholder="ความเห็น (ต้องกรอกถ้าส่งกลับให้แก้ไข)" style="width:100%"></textarea>
+    <div class="airow"><button type="button" class="primary" id="apvOk" ${ready ? '' : 'disabled'}>อนุมัติปิดงาน</button><button type="button" id="apvBack">ส่งกลับให้แก้ไข</button><span id="apvErr"></span></div>
+    ${ready ? '' : '<div class="note">ยังอนุมัติไม่ได้: รอผู้รับเรื่องทำรายการที่มีเครื่องหมาย ✗ ให้ครบ</div>'}</div>`;
+}
+
 async function ticketDetail(id) {
   setNav('tk');
+  if (ticketDetail.last !== id) { tkWizOpen = null; tkWizFull = false; ticketDetail.last = id; }
   const [meta, res] = await Promise.all([tkMeta(), api(`/tickets/${id}`)]);
   const t = res.data;
   const ai = t.aiSuggestion;
@@ -1757,23 +1918,75 @@ async function ticketDetail(id) {
           <div class="note">ฉบับร่างจาก AI · ${fmtDT(ai.at)}</div>` : '<div class="note">ยังไม่มีผลวิเคราะห์</div>'}
         ${meta.canHandle ? '<div><button type="button" id="tkTriage">ให้ AI วิเคราะห์อีกครั้ง</button></div>' : ''}</div>
     </div>
-    ${meta.canHandle && t.nextStatuses.length ? `<div class="cmp-card" style="margin-top:12px"><h3>ดำเนินการ</h3>
+    ${meta.canApprove && t.status === 'RESOLVED' ? tkApproveHtml(t) : ''}
+    ${t.status === 'CANCELLED' ? '' : meta.canHandle && tkWizFull && t.status !== 'CLOSED' ? tkWorkForm(t, meta, true).replace('<h3>แบบฟอร์มแก้ปัญหา</h3>', '<div class="wz-h"><h3>แบบฟอร์มแก้ปัญหา (ทุกช่อง)</h3><button type="button" class="mini" id="wzFull">กลับเป็นทีละขั้น</button></div>')
+      : meta.canHandle && t.status !== 'CLOSED' ? tkWizardHtml(t, meta) : tkWorkForm(t, meta, false)}
+    ${meta.canHandle && t.nextStatuses.length ? `<details class="cmp-card" style="margin-top:12px"><summary><b>การดำเนินการอื่น</b> <span class="note">มอบหมาย · รออะไหล่ · ยกเลิก · บันทึกภายใน</span></summary>
       <div class="airow">${!t.assignedTo || t.status === 'NEW' ? '<button type="button" class="primary" id="tkMe">รับเรื่องนี้ (มอบหมายให้ฉัน)</button>' : ''}
-        ${t.nextStatuses.filter((x) => x !== 'ASSIGNED').map((x) => `<button type="button" data-st="${x}">${esc(nextBtn[x] || x)}</button>`).join('')}</div>
+        ${t.nextStatuses.filter((x) => !['ASSIGNED', 'CLOSED', 'RESOLVED'].includes(x)).map((x) => `<button type="button" data-st="${x}">${esc(nextBtn[x] || x)}</button>`).join('')}</div>
       <div class="airow"><label>หมวด <select id="tkCat">${opt(meta.categories, t.category)}</select></label><label>ความเร่งด่วน <select id="tkPri">${opt(meta.priorities, t.priority)}</select></label></div>
-      <textarea id="tkRes" rows="2" maxlength="2000" placeholder="วิธีแก้ไข (ต้องกรอกก่อนกด &quot;แก้ไขแล้ว&quot; ผู้แจ้งจะเห็นข้อความนี้)" style="width:100%">${esc(t.resolution || '')}</textarea>
       <textarea id="tkNote" rows="2" maxlength="2000" placeholder="บันทึกภายใน (ผู้แจ้งไม่เห็น) · ต้องระบุเหตุผลถ้ายกเลิก" style="width:100%"></textarea>
-      <div class="airow"><button type="button" id="tkSave">บันทึก</button><span id="tkErr"></span></div></div>` : ''}
+      <div class="airow"><button type="button" id="tkSave">บันทึก</button><span id="tkErr"></span></div></details>` : ''}
     <div class="cmp-card" style="margin-top:12px"><h3>ไทม์ไลน์</h3>
       ${t.notes.length ? `<ul class="timeline">${t.notes.map((n) => `<li><span class="note">${fmtDT(n.at)} · ${esc(n.by)}</span><div>${n.kind === 'NOTE' ? '📝 ' : n.kind === 'ASSIGN' ? '👤 ' : '● '}${esc(n.note)}</div></li>`).join('')}</ul>` : '<div class="note">ยังไม่มีการดำเนินการ</div>'}</div>
     ${t.history.length ? `<div class="cmp-card" style="margin-top:12px"><h3>เรื่องก่อนหน้าของเครื่องนี้</h3>${t.history.map((x) => `<div><a href="#/tickets/${x.ticketId}">${esc(x.ticketNo)}</a> ${esc(x.statusName)} · ${esc(x.categoryName)} · ${fmtDT(x.createdAt)}<div class="note">${esc(x.symptom)}</div></div>`).join('')}</div>` : ''}`);
   const patch = async (body) => {
     try { await api(`/tickets/${id}`, { method: 'PATCH', body: { rowVersion: t.rowVersion, ...body } }); flash('บันทึกแล้ว'); tkMetaCache = null; route(location.hash, true); }
-    catch (e) { const el = $('tkErr'); if (el) el.innerHTML = errorBox(e); else flash(e.message, 'bad'); }
+    catch (e) { const el = $('apvErr') || $('tkErr'); if (el) el.innerHTML = errorBox(e); else flash(e.message, 'bad'); }
   };
-  const form = () => ({ note: $('tkNote').value.trim() || undefined, resolution: $('tkRes').value.trim() !== (t.resolution || '') ? $('tkRes').value.trim() : undefined,
+  const form = () => ({ note: $('tkNote').value.trim() || undefined, resolution: $('wkRes') && $('wkRes').value.trim() !== (t.resolution || '') ? $('wkRes').value.trim() : undefined,
     category: $('tkCat').value !== t.category ? $('tkCat').value : undefined, priority: $('tkPri').value !== t.priority ? $('tkPri').value : undefined });
   $('tkMe')?.addEventListener('click', () => patch({ assignToMe: true }));
+  // ขั้นตอนแก้ปัญหา (ทีละขั้น)
+  $('wzFull')?.addEventListener('click', () => { tkWizFull = !tkWizFull; route(location.hash, true); });
+  document.querySelectorAll('[data-wzopen]').forEach((b) => b.addEventListener('click', () => { tkWizOpen = b.dataset.wzopen; route(location.hash, true); }));
+  document.querySelectorAll('[data-nowfor]').forEach((b) => b.addEventListener('click', () => { $(b.dataset.nowfor).value = dtLocal(new Date()); }));
+  document.querySelectorAll('[data-wzsave]').forEach((btn) => btn.addEventListener('click', async () => {
+    const step = tkWizSteps(t).find((x) => x.key === btn.dataset.wzsave);
+    const body = wkReadFields(step.fields, t);
+    const err = $('wzErr');
+    if (step.key === 'fix' && !$('wz_resolution').value.trim()) { err.innerHTML = '<span class="bad">กรอกการแก้ปัญหาก่อน</span>'; return; }
+    btn.disabled = true;
+    try {
+      let rv = t.rowVersion;
+      if (Object.keys(body).length) rv = (await api(`/tickets/${id}/work`, { method: 'PUT', body: { rowVersion: rv, ...body } })).data.rowVersion;
+      // ตั้งสถานะใบตามขั้นโดยอัตโนมัติ
+      const want = step.key === 'take' && t.status === 'NEW' ? { assignToMe: true }
+        : step.status === 'IN_PROGRESS' && ['NEW', 'ASSIGNED'].includes(t.status) ? { status: 'IN_PROGRESS' }
+        : step.status === 'RESOLVED' && t.nextStatuses.includes('RESOLVED') ? { status: 'RESOLVED' } : null;
+      if (want) await api(`/tickets/${id}`, { method: 'PATCH', body: { rowVersion: rv, ...want } });
+      if (!Object.keys(body).length && !want) { flash('ไม่มีอะไรเปลี่ยน'); btn.disabled = false; return; }
+      tkWizOpen = null; flash('บันทึกแล้ว'); route(location.hash, true);
+    } catch (e) { err.innerHTML = errorBox(e); btn.disabled = false; }
+  }));
+  // Central Admin: อนุมัติ / ส่งกลับ
+  $('apvOk')?.addEventListener('click', () => patch({ status: 'CLOSED', note: $('apvNote').value.trim() || undefined }));
+  $('apvBack')?.addEventListener('click', () => {
+    if ($('apvNote').value.trim().length < 3) { $('apvErr').innerHTML = '<span class="bad">ระบุสิ่งที่ต้องแก้ไข</span>'; return; }
+    patch({ status: 'IN_PROGRESS', note: `ส่งกลับให้แก้ไข: ${$('apvNote').value.trim()}` });
+  });
+  // แบบฟอร์มแก้ปัญหา (ทุกช่อง)
+  $('wkMode')?.addEventListener('change', () => {
+    const m = $('wkMode').value;
+    document.querySelector('[data-for="appt"]').classList.toggle('hide', !tkAppt(m));
+    document.querySelector('[data-for="spare"]').classList.toggle('hide', !tkSpare(m));
+  });
+  document.querySelectorAll('[data-now]').forEach((b) => b.addEventListener('click', () => { document.querySelector(`[data-wt="${b.dataset.now}"]`).value = dtLocal(new Date()); }));
+  $('wkSave')?.addEventListener('click', async () => {
+    const w = t.work, body = { rowVersion: t.rowVersion };
+    const val = (elId, key, cur) => { const v = $(elId).value.trim(); if (v !== (cur ?? '')) body[key] = v; };
+    if ($('wkMode').value !== w.mode) body.mode = $('wkMode').value;
+    val('wkOrg', 'resolverOrg', w.resolverOrg); val('wkName', 'resolverName', w.resolverName); val('wkCause', 'cause', w.cause); val('wkRemark', 'remark', w.remark);
+    val('wkRes', 'resolution', t.resolution); val('wkSpare', 'spareTag', w.spareTag); val('wkDoc', 'permanentDocNo', w.permanentDocNo); val('wkSame', 'sameAsTicketNo', w.sameAsTicketNo);
+    if (w.resolverPhone !== '•••') val('wkPhone', 'resolverPhone', w.resolverPhone);
+    if ($('wkRemote').value !== w.remoteTool) body.remoteTool = $('wkRemote').value;
+    const cb = $('wkCb').value.trim(); if (cb !== String(w.callbackHours ?? '')) body.callbackHours = cb === '' ? null : Number(cb);
+    const sheet = document.querySelector('input[name="wkSheet"]:checked')?.value === '1'; if (sheet !== w.hasServiceSheet) body.hasServiceSheet = sheet;
+    document.querySelectorAll('[data-wt]').forEach((i) => { const k = i.dataset.wt; const cur = dtLocal(w[k]); if (i.value !== cur) body[k] = i.value ? new Date(i.value).toISOString() : null; });
+    if (Object.keys(body).length === 1) { flash('ไม่มีอะไรเปลี่ยน'); return; }
+    try { await api(`/tickets/${id}/work`, { method: 'PUT', body }); flash('บันทึกแบบฟอร์มแล้ว'); route(location.hash, true); }
+    catch (e) { $('wkErr').innerHTML = errorBox(e); }
+  });
   document.querySelectorAll('[data-st]').forEach((b) => b.addEventListener('click', () => patch({ ...form(), status: b.dataset.st })));
   $('tkSave')?.addEventListener('click', () => patch(form()));
   $('tkTriage')?.addEventListener('click', async (ev) => {

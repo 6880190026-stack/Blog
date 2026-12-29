@@ -77,6 +77,12 @@ async function formPage(token) {
   });
 }
 
+/** ขั้นตอนแบบง่ายสำหรับผู้แจ้ง: วงกลมเลขขั้น ✓ เมื่อเสร็จ ขั้นปัจจุบันเน้นสี */
+function flowHtml(flow, fmtFn) {
+  return `<ol class="sflow">${flow.map((x, i) => `<li class="${x.done ? 'done' : x.current ? 'cur' : ''}"><span class="dot">${x.done ? '✓' : i + 1}</span>
+    <div><b>${esc(x.label)}</b>${x.at ? `<div class="muted">${fmtFn(x.at)}</div>` : ''}${x.note ? `<div class="snote">${esc(x.note)}</div>` : ''}</div></li>`).join('')}</ol>`;
+}
+
 async function statusPage(tok) {
   let d;
   try { d = await call(`/tickets/${encodeURIComponent(tok)}`); } catch (e) { fail(e.message); return; }
@@ -85,7 +91,8 @@ async function statusPage(tok) {
       <h2>${esc(d.statusName)}</h2><div class="muted">${esc(d.assetTag || '')} ${esc(d.equipmentName || '')}${d.locationName ? ` · ${esc(d.locationName)}` : ''}</div>
       <div class="muted">แจ้งเมื่อ ${fmt(d.createdAt)} · หมวด ${esc(d.categoryName)}</div>
       ${d.resolution ? `<p><b>วิธีแก้ไข:</b> ${esc(d.resolution)}</p>` : ''}</section>
-    ${d.timeline.length ? `<section class="card"><h2>ความคืบหน้า</h2><ul class="tl">${d.timeline.map((x) => `<li><div>${esc(x.note)}</div><div class="muted">${fmt(x.at)}</div></li>`).join('')}</ul></section>` : ''}
+    ${d.flow?.length ? `<section class="card"><h2>ขั้นตอน</h2>${flowHtml(d.flow, fmt)}</section>` : ''}
+    ${d.timeline.length ? `<details class="card"><summary>รายละเอียดการดำเนินงาน (${d.timeline.length})</summary><ul class="tl">${d.timeline.map((x) => `<li><div>${esc(x.note)}</div><div class="muted">${fmt(x.at)}</div></li>`).join('')}</ul></details>` : ''}
     ${!done && d.tips?.length ? `<section class="card"><h2>ระหว่างรอ ลองทำดังนี้</h2><ol>${d.tips.map((t) => `<li>${esc(t)}</li>`).join('')}</ol></section>` : ''}
     <button type="button" id="rf">รีเฟรชสถานะ</button>`;
   document.getElementById('rf').addEventListener('click', () => statusPage(tok));

@@ -11,7 +11,7 @@ import { q, tx } from './db.js';
 import { config } from './config.js';
 import { isCentralAdmin } from './changes.js';
 import { sendSms, smsProvider } from './sms.js';
-import { TICKET_STATUS, CHANNEL_TH, token, nextNo, limiter, tryTriage, notifyNewTicket } from './tickets.js';
+import { TICKET_STATUS, CHANNEL_TH, token, nextNo, limiter, tryTriage, notifyNewTicket, simpleFlow } from './tickets.js';
 import { TICKET_CATEGORIES, TICKET_PRIORITY } from './ai.js';
 
 const COOKIE = 'sats_staff';
@@ -152,7 +152,7 @@ export function createPublicStaffRouter({ ok, ApiError, audit }) {
   r.get('/me', auth, async (req, res) => {
     const st = req.staff;
     const h = await holdings(st);
-    const tickets = (await q(`SELECT t.ticket_no, t.public_token, t.status, t.category, t.symptom, t.resolution, t.created_at, t.resolved_at, e.asset_tag, t.asset_tag_text
+    const tickets = (await q(`SELECT t.*, e.asset_tag
       FROM service_tickets t LEFT JOIN equipment e ON e.equipment_id=t.equipment_id WHERE t.staff_id=$1 ORDER BY t.created_at DESC LIMIT 30`, [st.staff_id])).rows;
     const open = new Map();
     if (h.devices.length) {
@@ -165,7 +165,7 @@ export function createPublicStaffRouter({ ok, ApiError, audit }) {
       licenses: h.licenses,
       tickets: tickets.map((t) => ({ ticketNo: t.ticket_no, statusToken: t.public_token, status: t.status, statusName: TICKET_STATUS[t.status],
         categoryName: TICKET_CATEGORIES[t.category], symptom: t.symptom, resolution: ['RESOLVED', 'CLOSED'].includes(t.status) ? t.resolution : '',
-        assetTag: t.asset_tag || t.asset_tag_text, createdAt: t.created_at, resolvedAt: t.resolved_at })),
+        assetTag: t.asset_tag || t.asset_tag_text, createdAt: t.created_at, resolvedAt: t.resolved_at, flow: simpleFlow(t) })),
       categories: TICKET_CATEGORIES,
     });
   });

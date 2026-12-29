@@ -40,3 +40,21 @@ a { color: var(--primary); }
 .pill { display: inline-block; font-size: 12.5px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); }
 .pill.bad { color: var(--bad); border-color: var(--bad); } .pill.ok { color: var(--ok); border-color: var(--ok); } .pill.warn { color: var(--warn); border-color: var(--warn); }
 .otp { letter-spacing: 8px; font-size: 24px; text-align: center; }
+
+/* ขั้นตอนแบบง่ายสำหรับผู้แจ้ง */
+ol.sflow { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 0; }
+ol.sflow li { display: grid; grid-template-columns: 34px 1fr; gap: 10px; position: relative; padding-bottom: 14px; color: var(--muted); }
+ol.sflow li:not(:last-child)::after { content: ''; position: absolute; left: 16px; top: 32px; bottom: 0; width: 2px; background: var(--line); }
+ol.sflow li.done:not(:last-child)::after { background: var(--ok); }
+ol.sflow .dot { width: 32px; height: 32px; border-radius: 50%; border: 2px solid var(--line); display: grid; place-items: center; font-weight: 700; background: var(--panel); }
+ol.sflow li.done .dot { background: var(--ok); border-color: var(--ok); color: #fff; }
+ol.sflow li.cur .dot { border-color: var(--primary); color: var(--primary); box-shadow: 0 0 0 4px color-mix(in srgb, var(--primary) 18%, transparent); }
+ol.sflow li b { color: var(--text); }
+ol.sflow li.cur b { color: var(--primary); }
+ol.sflow .snote { font-size: 14px; color: var(--text); }
+ol.sflow.mini { margin: 8px 0; display: flex; gap: 6px; flex-wrap: wrap; }
+ol.sflow.mini li { display: flex; align-items: center; gap: 6px; padding: 0; font-size: 13px; }
+ol.sflow.mini li::after { display: none; }
+ol.sflow.mini li:not(:last-child)::before { content: '›'; order: 3; color: var(--muted); }
+ol.sflow.mini .dot { width: 22px; height: 22px; font-size: 12px; border-width: 1.5px; }
+details.card summary { cursor: pointer; font-weight: 600; }

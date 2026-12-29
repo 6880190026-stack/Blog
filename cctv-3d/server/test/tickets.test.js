@@ -220,6 +220,58 @@ if (!process.env.TEST_DATABASE_URL) {
     assert.equal(st.body.data.open, 2);
   });
 
+  test('แบบฟอร์มแก้ปัญหา: Call นัดวาง Spare ต้องมีเวลานัดและ Spare ก่อนแก้เสร็จ · ปิดงานต้องคืนเครื่อง ยืนยันผู้แจ้ง และผู้อนุมัติ', async () => {
+    const r0 = await op.call('POST', `${V}/tickets`, { ...form, equipmentId: ref.eqBkk, channel: 'PHONE', useAi: false });
+    assert.equal(r0.status, 201);
+    const id = r0.body.data.ticketId;
+    assert.equal(r0.body.data.work.mode, 'DIRECT');
+    await pool.query("UPDATE service_tickets SET created_at=now()-interval '2 hours' WHERE ticket_id=$1", [id]); // รับแจ้งไว้ก่อน แล้วบันทึกการแก้ภายหลัง
+    const ago = (m) => new Date(Date.now() - m * 60000).toISOString();
+    let r = await op.call('PUT', `${V}/tickets/${id}/work`, { mode: 'APPOINTMENT_SPARE', resolverOrg: 'บริษัทผู้รับจ้าง MA', resolverName: 'ช่างทดสอบ', vendorNotifiedAt: ago(60), workStartedAt: ago(50) });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.data.work.modeName, 'Call นัดวางเครื่อง Spare');
+    assert.equal(r.body.data.work.durations.toStart, 10);
+    assert.equal((await ro.call('PUT', `${V}/tickets/${id}/work`, { cause: 'x' })).status, 403);
+    await op.call('PATCH', `${V}/tickets/${id}`, { status: 'IN_PROGRESS' });
+    r = await op.call('PATCH', `${V}/tickets/${id}`, { status: 'RESOLVED', resolution: 'เปลี่ยนสายไฟ ทดสอบใช้งานได้ปกติ' });
+    assert.equal(r.status, 422, 'ยังไม่มีเวลานัดและ Spare');
+    assert.match(r.body.error?.message || JSON.stringify(r.body), /นัด/);
+    // ตรวจลำดับเวลาและเครื่อง Spare
+    assert.equal((await op.call('PUT', `${V}/tickets/${id}/work`, { fixedAt: ago(55) })).status, 422, 'แก้เสร็จก่อนเริ่มแก้ไม่ได้');
+    assert.equal((await op.call('PUT', `${V}/tickets/${id}/work`, { spareTag: 'PRN-BKK-01' })).status, 422, 'Spare ต้องไม่ใช่เครื่องที่เสีย');
+    assert.equal((await op.call('PUT', `${V}/tickets/${id}/work`, { workStartedAt: new Date(Date.now() + 3600000).toISOString() })).status, 422, 'เวลาในอนาคต');
+    r = await op.call('PUT', `${V}/tickets/${id}/work`, { apptStartAt: ago(40), apptDoneAt: ago(30), spareTag: 'prn-cmi-01', sparePlacedAt: ago(35), cause: 'สายไฟ CPU เสีย', hasServiceSheet: true, remoteTool: 'VNC' });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.data.work.spareTag, 'PRN-CMI-01');
+    assert.equal(r.body.data.work.durations.appointment, 10);
+    r = await op.call('PATCH', `${V}/tickets/${id}`, { status: 'RESOLVED', resolution: 'เปลี่ยนสายไฟ ทดสอบใช้งานได้ปกติ' });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.ok(r.body.data.work.fixedAt);
+    // ปิดงาน = อนุมัติคำตอบ
+    assert.equal((await op.call('PATCH', `${V}/tickets/${id}`, { status: 'CLOSED' })).status, 403, 'ผู้ปฏิบัติงานอนุมัติปิดงานเองไม่ได้');
+    r = await admin.call('PATCH', `${V}/tickets/${id}`, { status: 'CLOSED' });
+    assert.equal(r.status, 422);
+    assert.match(JSON.stringify(r.body), /Spare/);
+    assert.equal((await op.call('PUT', `${V}/tickets/${id}/work`, { deviceReturnedAt: ago(36) })).status, 422, 'คืนเครื่องก่อนวาง Spare ไม่ได้');
+    assert.equal((await op.call('PUT', `${V}/tickets/${id}/work`, { deviceReturnedAt: ago(1) })).status, 200);
+    assert.equal((await admin.call('PATCH', `${V}/tickets/${id}`, { status: 'CLOSED' })).status, 422, 'ยังไม่ยืนยันผลกับผู้แจ้ง');
+    assert.equal((await op.call('PUT', `${V}/tickets/${id}/work`, { userConfirmedAt: new Date().toISOString() })).status, 200);
+    r = await admin.call('PATCH', `${V}/tickets/${id}`, { status: 'CLOSED' });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.ok(r.body.data.work.approvedAt);
+    assert.ok(r.body.data.work.durations.total >= 1);
+    assert.equal((await op.call('PUT', `${V}/tickets/${id}/work`, { remark: 'แก้หลังปิด' })).status, 409);
+    const d = await op.call('GET', `${V}/tickets/${id}`);
+    assert.ok(d.body.data.notes.some((n) => /เครื่อง Spare: PRN-CMI-01/.test(n.note)));
+    assert.ok(d.body.data.notes.some((n) => /^วางเครื่อง Spare/.test(n.note)));
+    // ผู้แจ้งไม่เห็นหมายเหตุภายในในหน้าติดตาม
+    const pubTok = (await pool.query('SELECT public_token FROM service_tickets WHERE ticket_id=$1', [id])).rows[0].public_token;
+    const pub = await anon.call('GET', `${V}/public/tickets/${pubTok}`);
+    assert.equal(pub.body.data.status, 'CLOSED');
+    assert.deepEqual(pub.body.data.flow.map((x) => x.done), [true, true, true, true], 'ผู้แจ้งเห็นขั้นตอนแบบง่าย 4 ขั้น');
+    assert.doesNotMatch(JSON.stringify(pub.body), /ช่างทดสอบ|บริษัทผู้รับจ้าง/);
+  });
+
   test('AI-02 ถาม-ตอบ: ถามเรื่องใบแจ้งค้างได้ ใช้สิทธิ์ของผู้ถาม', async () => {
     await admin.call('PATCH', `${V}/ai/settings/qa`, { enabled: true });
     const r = await op.call('POST', `${V}/ai/ask`, { question: 'ตอนนี้มีเรื่องแจ้งปัญหาค้างกี่เรื่อง' });

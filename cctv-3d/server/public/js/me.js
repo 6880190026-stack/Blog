@@ -83,6 +83,7 @@ async function home(tab = 'devices', preset = null, first = false) {
     tickets: () => (d.tickets.length ? `<div class="list">${d.tickets.map((t) => `<section class="card item"><div class="row"><b>${esc(t.ticketNo)}</b> <span class="pill ${ST[t.status] || ''}">${esc(t.statusName)}</span></div>
         <div>${esc(t.symptom.slice(0, 140))}${t.symptom.length > 140 ? '…' : ''}</div>
         <div class="muted">${esc(t.assetTag || 'ไม่ระบุเครื่อง')} · ${esc(t.categoryName)} · แจ้งเมื่อ ${fmtT(t.createdAt)}</div>
+        ${t.flow?.length ? `<ol class="sflow mini">${t.flow.map((x, i) => `<li class="${x.done ? 'done' : x.current ? 'cur' : ''}"><span class="dot">${x.done ? '✓' : i + 1}</span><div><b>${esc(x.label)}</b>${x.note && (x.current || x.key === 'DONE') ? `<div class="snote">${esc(x.note)}</div>` : ''}</div></li>`).join('')}</ol>` : ''}
         ${t.resolution ? `<div><b>วิธีแก้ไข:</b> ${esc(t.resolution)}</div>` : ''}<div><a href="report.html?s=${encodeURIComponent(t.statusToken)}">ดูความคืบหน้า ›</a></div></section>`).join('')}</div>`
       : '<section class="card"><p>ยังไม่มีเรื่องที่แจ้ง</p></section>'),
   };
