@@ -244,8 +244,18 @@ async function importGeometry(prefix) {
     const provs = await call('GET', '/api/provinces');
     for (const b of list) {
       const prov = provs.find((p) => p.name === b.province);
-      const s = prov && (await call('GET', `/api/sites?province=${prov.id}`)).find((x) => x.code.toLowerCase() === String(b.code).toLowerCase());
-      if (!s) { console.log(`ข้าม ${b.code}: ไม่พบอาคารในระบบ`); skipped++; continue; }
+      const code = String(b.code).toLowerCase();
+      const inProv = prov ? await call('GET', `/api/sites?province=${prov.id}`) : [];
+      let s = inProv.find((x) => String(x.code).toLowerCase() === code);
+      if (!s) {
+        // รหัสเดียวกันแต่อยู่จังหวัดอื่น (ตั้งจังหวัดไว้ต่างจากผัง) ใช้ได้ถ้ามีอาคารเดียว
+        const any = (await call('GET', '/api/sites')).filter((x) => String(x.code).toLowerCase() === code);
+        if (any.length === 1) { s = any[0]; console.log(`${b.code}: พบในจังหวัด ${s.province_name || s.province_id} (ผังระบุ ${b.province})`); }
+      }
+      if (!s) {
+        console.log(`ข้าม ${b.code}: ไม่พบอาคารในระบบ${prov ? ` · อาคารในจังหวัด${b.province}: ${inProv.map((x) => x.code).join(', ') || '(ไม่มี)'}` : ` · ไม่พบจังหวัด ${b.province}`}`);
+        skipped++; continue;
+      }
       const floors = new Set(((await call('GET', `/api/sites/${s.id}`)).register.floors || []).map((f) => f.floor));
       for (const f of b.plans || []) {
         if (!floors.has(f)) { console.log(`ข้าม ${b.code} ชั้น ${f}: ไม่มีชั้นนี้ในระบบ`); skipped++; continue; }
