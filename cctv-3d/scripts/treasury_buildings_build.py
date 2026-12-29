@@ -93,6 +93,9 @@ def main():
                 if os.path.exists(wj):
                     os.replace(wj, os.path.join(d, f'W{lv["level"]}.json'))
                     walls.append(lv['level'])
+                zj = os.path.join(d, f'{code}-F{lv["level"]}.zones.json')
+                if os.path.exists(zj):
+                    os.replace(zj, os.path.join(d, f'Z{lv["level"]}.json'))
             for ln in out.splitlines():
                 if ln.startswith('คำเตือน:'):
                     report.append(f'{code}: {ln[9:].strip()}')

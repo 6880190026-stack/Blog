@@ -28,7 +28,7 @@ from openpyxl.styles import Font, PatternFill
 try:  # ผนังห้องจากเส้นเวกเตอร์ (ไม่บังคับ: ต้องมี PyMuPDF)
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import pymupdf  # noqa: F401
-    from treasury_walls import extract_walls
+    from treasury_walls import extract_walls, extract_zone_rects
 except ImportError:
     extract_walls = None
 
@@ -327,6 +327,11 @@ def main():
                 if segs:
                     with open(base + '.walls.json', 'w') as fh:
                         json.dump(segs, fh)
+                # ช่องโซนสี่เหลี่ยมตามป้ายโซนและเส้นแบ่งโซนในผัง → <office>-F<n>.zones.json
+                rects = extract_zone_rects(a.pdf, info['page'], info['crop'], a.width_m, info['zones'], a.wall_layer)
+                if rects:
+                    with open(base + '.zones.json', 'w') as fh:
+                        json.dump(rects, fh)
             except Exception as e:  # ผนังเป็นส่วนเสริม อ่านไม่ได้ก็นำเข้าผังต่อได้
                 print(f'คำเตือน: อ่านเส้นผนังชั้น {f} ไม่ได้ ({e})')
 

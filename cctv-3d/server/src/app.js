@@ -477,6 +477,39 @@ export function createApp() {
     res.json({ floor, segments: clean.length });
   });
 
+  // ช่องโซนรายชั้น {"1A2": [x0, y0, x1, y1], ...} หน่วยเมตร จากป้ายโซนและเส้นแบ่งโซนในผัง (treasury_walls.py)
+  app.get('/api/sites/:id/zones', requireRole('viewer'), async (req, res) => {
+    const site = await getSite(req, req.params.id);
+    const rows = (await q('SELECT floor, rects FROM floor_zones WHERE site_id=$1', [site.id])).rows;
+    res.json(Object.fromEntries(rows.map((r) => [r.floor, r.rects])));
+  });
+  app.put('/api/sites/:id/zones/:floor', requireRole('admin'), async (req, res) => {
+    const site = await getSite(req, req.params.id);
+    const floor = Number(req.params.floor);
+    const reg = await currentRegister(site.id);
+    const f = reg.data.floors.find((x) => x.floor === floor);
+    if (!f) throw httpError(400, `ไซต์นี้ไม่มีชั้น ${req.params.floor}`);
+    const z = req.body?.zones;
+    if (!z || typeof z !== 'object' || Array.isArray(z) || Object.keys(z).length > 500) throw httpError(400, 'zones ต้องเป็น {รหัสโซน: [x0, y0, x1, y1]} ไม่เกิน 500 โซน');
+    const lim = Math.max(f.width_m || 0, f.depth_m || 0, 1) * 1.5;
+    const clean = {};
+    for (const [code, r] of Object.entries(z)) {
+      if (!/^[0-9A-Za-z-]{1,20}$/.test(code)) throw httpError(400, `รหัสโซน ${String(code).slice(0, 30)} ไม่ถูกต้อง`);
+      if (!Array.isArray(r) || r.length !== 4 || !r.every((v) => Number.isFinite(v) && v >= -5 && v <= lim) || r[2] <= r[0] || r[3] <= r[1]) {
+        throw httpError(400, `ช่องโซน ${code} ต้องเป็น [x0, y0, x1, y1] หน่วยเมตร (x1 > x0, y1 > y0)`);
+      }
+      clean[code.toUpperCase()] = r.map((v) => Math.round(v * 100) / 100);
+    }
+    if (!Object.keys(clean).length) await q('DELETE FROM floor_zones WHERE site_id=$1 AND floor=$2', [site.id, floor]);
+    else {
+      await q(`INSERT INTO floor_zones (site_id, floor, rects, updated_by) VALUES ($1,$2,$3,$4)
+        ON CONFLICT (site_id, floor) DO UPDATE SET rects=EXCLUDED.rects, updated_at=now(), updated_by=EXCLUDED.updated_by`,
+      [site.id, floor, JSON.stringify(clean), req.user.id]);
+    }
+    await audit(req, 'zones_updated', { siteId: site.id, target: `F${floor}`, detail: { zones: Object.keys(clean).length } });
+    res.json({ floor, zones: Object.keys(clean).length });
+  });
+
   // ---------------------------------------------------------------- ข้อมูลสด
   app.post('/api/sites/:id/ping', requireRole('operator'), async (req, res) => {
     const site = await getSite(req, req.params.id);

@@ -253,6 +253,14 @@ if (!process.env.TEST_DATABASE_URL) {
     assert.equal((await viewer.call('GET', `/api/sites/${site.id}/walls`)).body['1'], undefined);
   });
 
+  test('ช่องโซนรายชั้น: admin บันทึกได้ · ตรวจรหัส/ขอบเขต · ผู้ดูอ่านได้', async () => {
+    assert.equal((await viewer.call('PUT', `/api/sites/${site.id}/zones/1`, { zones: { '1A1': [0, 0, 5, 5] } })).status, 403);
+    assert.equal((await admin.call('PUT', `/api/sites/${site.id}/zones/1`, { zones: { '1A1': [5, 0, 1, 5] } })).status, 400);
+    assert.equal((await admin.call('PUT', `/api/sites/${site.id}/zones/1`, { zones: { '<x>': [0, 0, 5, 5] } })).status, 400);
+    assert.equal((await admin.call('PUT', `/api/sites/${site.id}/zones/1`, { zones: { '1a1': [0, 0, 5.004, 5], '1A2': [5, 0, 10, 5] } })).status, 200);
+    assert.deepEqual((await viewer.call('GET', `/api/sites/${site.id}/zones`)).body['1'], { '1A1': [0, 0, 5, 5], '1A2': [5, 0, 10, 5] });
+  });
+
   test('ลบไซต์ถาวร: เฉพาะ Central Admin ต้องพิมพ์รหัสยืนยัน ลบผัง ทะเบียน ประวัติ และไฟล์', async () => {
     const plan = new FormData();
     plan.append('file', new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>'], { type: 'image/svg+xml' }), 'F1.svg');

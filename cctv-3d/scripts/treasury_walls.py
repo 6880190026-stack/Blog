@@ -97,6 +97,63 @@ def extract_walls(pdf, page_no, crop, width_m, layer='0'):
     return [[r2(a), r2(c), r2(b), r2(c)] if d == 'h' else [r2(c), r2(a), r2(c), r2(b)] for d, (a, b, c) in out]
 
 
+def extract_zone_rects(pdf, page_no, crop, width_m, zones, layer='0', line_layer='line'):
+    """ช่องโซนสี่เหลี่ยมตามผัง: {"1A2": [x0, y0, x1, y1], ...} หน่วยเมตร
+    zones = [(รหัสโซน, x0, y0, x1, y1), ...] ตำแหน่งป้ายโซนในหน้า PDF (หน่วยจุด)
+    ป้ายโซนอยู่กลางช่องเรียงเป็นแถว (A, B, C …) และคอลัมน์ ขอบช่อง = กึ่งกลางระหว่างป้ายที่ติดกัน
+    ปรับให้ตรงเส้นแบ่งโซน (เลเยอร์ line) ถ้ามีเส้นใกล้ ๆ ขอบนอก = ขอบอาคาร (กรอบเส้นในเลเยอร์โครงสร้าง)"""
+    import re
+    import pymupdf
+    zre = re.compile(r'^(\d+)([A-Z])(\d+)$')
+    labs = {}
+    for code, a, b, c, d in zones:
+        m = zre.match(code)
+        if m and code not in labs:
+            labs[code] = (m.group(2), int(m.group(3)), (a + c) / 2, (b + d) / 2)
+    if not labs:
+        return {}
+    page = pymupdf.open(pdf)[page_no - 1]
+    x0, y0, x1, y1 = crop
+    s = width_m / (x1 - x0)
+    vlines, hlines, bx, by = [], [], [], []
+    for dr in page.get_drawings():
+        lay = dr.get('layer')
+        for it in dr['items']:
+            if it[0] != 'l':
+                continue
+            ax, ay, cx, cy = it[1].x, it[1].y, it[2].x, it[2].y
+            if not (x0 <= min(ax, cx) and max(ax, cx) <= x1 and y0 <= min(ay, cy) and max(ay, cy) <= y1):
+                continue
+            if lay == layer:
+                bx += [ax, cx]; by += [ay, cy]
+            elif lay == line_layer:
+                if abs(ax - cx) < 1:
+                    vlines.append((ax + cx) / 2)
+                elif abs(ay - cy) < 1:
+                    hlines.append((ay + cy) / 2)
+    xs = [v[2] for v in labs.values()]; ys = [v[3] for v in labs.values()]
+    left, right = (min(bx), max(bx)) if bx else (min(xs) - 40, max(xs) + 40)
+    top, bottom = (min(by), max(by)) if by else (min(ys) - 40, max(ys) + 40)
+    snap = lambda v, lines, tol=22: min(lines, key=lambda l: abs(l - v)) if lines and min(abs(l - v) for l in lines) <= tol else v
+    rows = sorted({v[0] for v in labs.values()})
+    row_y = {r: sum(v[3] for v in labs.values() if v[0] == r) / sum(1 for v in labs.values() if v[0] == r) for r in rows}
+    rows.sort(key=lambda r: row_y[r])
+    row_edge = {}
+    for i, r in enumerate(rows):
+        t = top if i == 0 else snap((row_y[rows[i - 1]] + row_y[r]) / 2, hlines)
+        b = bottom if i == len(rows) - 1 else snap((row_y[r] + row_y[rows[i + 1]]) / 2, hlines)
+        row_edge[r] = (t, b)
+    out = {}
+    for r in rows:
+        cells = sorted(((v[2], code) for code, v in labs.items() if v[0] == r))
+        for i, (cx, code) in enumerate(cells):
+            l = left if i == 0 else snap((cells[i - 1][0] + cx) / 2, vlines)
+            rr = right if i == len(cells) - 1 else snap((cx + cells[i + 1][0]) / 2, vlines)
+            t, b = row_edge[r]
+            out[code] = [round((l - x0) * s, 2), round((t - y0) * s, 2), round((rr - x0) * s, 2), round((b - y0) * s, 2)]
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('pdf')

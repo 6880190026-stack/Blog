@@ -475,7 +475,7 @@ function addWalls(g, f) {
 }
 
 // ------------------------------------------------------------------ โซนเป็นพื้นที่สี
-// โซนมาจากรหัสหน้าเลขจุดติดตั้ง (1A2-15 → โซน 1A2) พื้นที่ = เปลือกนูนรอบจุดในโซน (เผื่อขอบ 1.2 ม.)
+// โซนมาจากรหัสหน้าเลขจุดติดตั้ง (1A2-15 → โซน 1A2) พื้นที่ = ช่องโซนตามผัง (ป้ายโซน + เส้นแบ่งโซน) หรือสี่เหลี่ยมครอบจุดถ้าผังไม่มีข้อมูลช่อง
 // สี: แดง = มีเครื่องดับ · เขียว = มีเครื่องออนไลน์ · ยังไม่ตรวจ = สีอ่อนต่างกันต่อโซนให้แยกโซนได้
 const ZONE_RE = /^(\d+[A-Z]+\d*)-/i;
 const ZONE_TINTS = [0x60a5fa, 0xa78bfa, 0x2dd4bf, 0xfbbf24, 0xf472b6, 0x38bdf8, 0xfb923c, 0x94a3b8, 0x818cf8, 0x4ade80];
@@ -484,14 +484,6 @@ function zoneStats(z) {
   const items = z.points.flatMap((p) => p.items);
   const sts = items.map(assetStatus);
   return { items, down: sts.filter(isDown).length, online: sts.filter((x) => x === 'ONLINE').length };
-}
-function hull(pts) {
-  const a = [...pts].sort((p, q) => p[0] - q[0] || p[1] - q[1]);
-  const cross = (o, p, q) => (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0]);
-  const lo = [], up = [];
-  for (const p of a) { while (lo.length >= 2 && cross(lo.at(-2), lo.at(-1), p) <= 0) lo.pop(); lo.push(p); }
-  for (const p of a.reverse()) { while (up.length >= 2 && cross(up.at(-2), up.at(-1), p) <= 0) up.pop(); up.push(p); }
-  return lo.slice(0, -1).concat(up.slice(0, -1));
 }
 function buildZones() {
   zones = new Map();
@@ -502,22 +494,37 @@ function buildZones() {
     if (!zones.has(k)) zones.set(k, { key: k, floor: p.floor, code: c, points: [] });
     zones.get(k).points.push(p);
   }
+  // ช่องโซนตามผัง (รวมโซนที่ยังไม่มีครุภัณฑ์ ให้เห็นการแบ่งโซนครบตามแบบ)
+  for (const [fl, rects] of Object.entries(state.zoneRects || {})) {
+    for (const [code, r] of Object.entries(rects)) {
+      const k = `${fl}|${code}`;
+      if (!zones.has(k)) zones.set(k, { key: k, floor: Number(fl), code, points: [] });
+      zones.get(k).rect = r;
+    }
+  }
   if (!state.showZones || !state.showAssets) return;
   let i = 0;
   for (const z of [...zones.values()].sort((a, b) => a.code.localeCompare(b.code))) {
     const g = floorGroups[z.floor];
     if (!g) continue;
-    const corners = [];
-    for (const p of z.points) {
-      // ครอบแผ่นจุดติดตั้ง (จุดที่มีหลายชิ้นแผ่นกว้างตามจำนวน) + เผื่อขอบ
-      const lay = simpleAssets() ? null : pointLayout(p.items);
-      const pad = (lay ? Math.max(lay.w, lay.d) / 2 + 0.2 : 1.2) + 0.6;
-      const c = toScene(z.floor, p.x, p.y);
-      // จุดรอบวงกลม → เปลือกนูนมีมุมมน (แบบพื้นที่โซนของ Pascal Editor)
-      for (let a = 0; a < 12; a++) corners.push([c.x + Math.cos(a * Math.PI / 6) * pad, c.z + Math.sin(a * Math.PI / 6) * pad]);
+    // ช่องสี่เหลี่ยมตามเส้นแบ่งโซนในผัง (เว้นขอบ 0.12 ม. ให้เห็นเส้นแบ่งระหว่างโซน)
+    // ผังที่ไม่มีข้อมูลช่องโซน: สี่เหลี่ยมครอบจุดติดตั้งในโซน
+    let rx0, rz0, rx1, rz1;
+    if (z.rect) {
+      const a = toScene(z.floor, z.rect[0], z.rect[1]), b = toScene(z.floor, z.rect[2], z.rect[3]);
+      [rx0, rz0, rx1, rz1] = [a.x + 0.12, a.z + 0.12, b.x - 0.12, b.z - 0.12];
+    } else {
+      rx0 = rz0 = Infinity; rx1 = rz1 = -Infinity;
+      for (const p of z.points) {
+        const lay = simpleAssets() ? null : pointLayout(p.items);
+        const pad = (lay ? Math.max(lay.w, lay.d) / 2 : 0.8) + 0.5;
+        const c = toScene(z.floor, p.x, p.y);
+        rx0 = Math.min(rx0, c.x - pad); rz0 = Math.min(rz0, c.z - pad); rx1 = Math.max(rx1, c.x + pad); rz1 = Math.max(rz1, c.z + pad);
+      }
     }
-    const hp = hull(corners);
-    if (hp.length < 3) continue;
+    if (!(rx1 > rx0 && rz1 > rz0)) continue;
+    const hp = [[rx0, rz0], [rx1, rz0], [rx1, rz1], [rx0, rz1]];
+
     const st = zoneStats(z);
     const color = st.down ? 0xef4444 : st.online ? 0x22c55e : ZONE_TINTS[i++ % ZONE_TINTS.length];
     const shape = new THREE.Shape(hp.map(([x, zz]) => new THREE.Vector2(x, -zz)));
@@ -898,7 +905,12 @@ function select(kind, id, fly = false) {
 function devOf(kind, id) {
   if (kind === 'camera') return state.site.cameras.find((c) => c.camera_name === id);
   if (kind === 'point') { const p = state.assetPoints.find((x) => x.key === id); return p && { floor: p.floor, x_m: p.x, y_m: p.y }; }
-  if (kind === 'zone') { const z = zones.get(id); return z && { floor: z.floor, x_m: z.points.reduce((a, p) => a + p.x, 0) / z.points.length, y_m: z.points.reduce((a, p) => a + p.y, 0) / z.points.length }; }
+  if (kind === 'zone') {
+    const z = zones.get(id);
+    if (!z) return null;
+    if (z.rect) return { floor: z.floor, x_m: (z.rect[0] + z.rect[2]) / 2, y_m: (z.rect[1] + z.rect[3]) / 2 };
+    return z.points.length ? { floor: z.floor, x_m: z.points.reduce((a, p) => a + p.x, 0) / z.points.length, y_m: z.points.reduce((a, p) => a + p.y, 0) / z.points.length } : null;
+  }
   return state.site.racks.find((r) => r.rack_id === id);
 }
 function closePanel() {
@@ -2336,11 +2348,12 @@ async function focusEquipment(siteId, eqId) {
   }
 }
 async function loadAssetPoints(id) {
-  const [pts, sw, walls] = await Promise.all([api(`/sites/${id}/asset-points`).catch(() => []),
+  const [pts, sw, walls, zoneRects] = await Promise.all([api(`/sites/${id}/asset-points`).catch(() => []),
     api(`/v1/software?siteId=${id}&limit=5000`).then((r) => r.data).catch(() => []),
-    api(`/sites/${id}/walls`).catch(() => ({}))]);
+    api(`/sites/${id}/walls`).catch(() => ({})), api(`/sites/${id}/zones`).catch(() => ({}))]);
   state.assetPoints = pts;
   state.walls = walls || {};
+  state.zoneRects = zoneRects || {};
   // ซอฟต์แวร์ / License ที่ผูกกับเครื่องในอาคารนี้ (ชื่อผู้ถือครอง IP บัญชี เซิร์ฟเวอร์ส่งให้เฉพาะ Central Admin)
   state.software = new Map();
   for (const x of sw) if (x.equipmentId) { if (!state.software.has(x.equipmentId)) state.software.set(x.equipmentId, []); state.software.get(x.equipmentId).push(x); }

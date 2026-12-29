@@ -177,12 +177,20 @@ async function importOne({ call }, prefix, { site, provName, name, floors, width
       await call('PUT', `/api/sites/${s.id}/walls/${f}`, { segments });
       console.log(`ชั้น ${f}: ผนัง ${segments.length} เส้น`);
     }
+    // ช่องโซนตามผัง (Z<n>.json) ถ้ามี
+    for (let f = 1; f <= floors; f++) {
+      const z = await store.get(`${prefix}/Z${f}.json`).catch(() => null);
+      if (!z) continue;
+      const zones = JSON.parse((await readAll(z.stream)).toString('utf8'));
+      await call('PUT', `/api/sites/${s.id}/zones/${f}`, { zones });
+      console.log(`ชั้น ${f}: โซน ${Object.keys(zones).length} ช่อง`);
+    }
     const x = await store.get(`${prefix}/register.xlsx`);
     const fd = new FormData();
     fd.append('file', new Blob([await readAll(x.stream)]), `${site}-register.xlsx`);
     const r = (await call('POST', `/api/v1/equipment/import${hasFlag('reassign-ip') ? '?reassignIp=true' : ''}`, fd)).data;
     console.log(`นำเข้าครุภัณฑ์: ใหม่ ${r.created} · ปรับปรุง ${r.updated} · ไม่เปลี่ยน ${r.unchanged} · หน่วยงานใหม่ ${r.createdOrgs} · สถานที่ใหม่ ${r.createdLocs}${r.reassignedIdentifiers ? ` · ย้าย IP จากเครื่องเดิม ${r.reassignedIdentifiers}` : ''}`);
-    for (const f of ['register.xlsx', ...Array.from({ length: floors }, (_, i) => [`F${i + 1}.png`, `W${i + 1}.json`]).flat()]) await store.del(`${prefix}/${f}`).catch(() => {});
+    for (const f of ['register.xlsx', ...Array.from({ length: floors }, (_, i) => [`F${i + 1}.png`, `W${i + 1}.json`, `Z${i + 1}.json`]).flat()]) await store.del(`${prefix}/${f}`).catch(() => {});
     console.log('ลบไฟล์นำเข้าชั่วคราวในถังแล้ว');
   }
 }
