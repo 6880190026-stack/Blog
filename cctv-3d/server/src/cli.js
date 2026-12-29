@@ -174,16 +174,20 @@ async function importOne({ call }, prefix, { site, provName, name, floors, width
       const w = await store.get(`${prefix}/W${f}.json`).catch(() => null);
       if (!w) continue;
       const segments = JSON.parse((await readAll(w.stream)).toString('utf8'));
-      await call('PUT', `/api/sites/${s.id}/walls/${f}`, { segments });
-      console.log(`ชั้น ${f}: ผนัง ${segments.length} เส้น`);
+      try {
+        await call('PUT', `/api/sites/${s.id}/walls/${f}`, { segments });
+        console.log(`ชั้น ${f}: ผนัง ${segments.length} เส้น`);
+      } catch (e) { console.log(`ชั้น ${f}: อัปโหลดผนังไม่ได้ ข้าม (${e.message.slice(0, 200)})`); }
     }
     // ช่องโซนตามผัง (Z<n>.json) ถ้ามี
     for (let f = 1; f <= floors; f++) {
       const z = await store.get(`${prefix}/Z${f}.json`).catch(() => null);
       if (!z) continue;
       const zones = JSON.parse((await readAll(z.stream)).toString('utf8'));
-      await call('PUT', `/api/sites/${s.id}/zones/${f}`, { zones });
-      console.log(`ชั้น ${f}: โซน ${Object.keys(zones).length} ช่อง`);
+      try {
+        await call('PUT', `/api/sites/${s.id}/zones/${f}`, { zones });
+        console.log(`ชั้น ${f}: โซน ${Object.keys(zones).length} ช่อง`);
+      } catch (e) { console.log(`ชั้น ${f}: อัปโหลดช่องโซนไม่ได้ ข้าม (${e.message.slice(0, 200)})`); }
     }
     const x = await store.get(`${prefix}/register.xlsx`);
     const fd = new FormData();

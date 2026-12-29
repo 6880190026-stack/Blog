@@ -132,24 +132,35 @@ def extract_zone_rects(pdf, page_no, crop, width_m, zones, layer='0', line_layer
                 elif abs(ay - cy) < 1:
                     hlines.append((ay + cy) / 2)
     xs = [v[2] for v in labs.values()]; ys = [v[3] for v in labs.values()]
-    left, right = (min(bx), max(bx)) if bx else (min(xs) - 40, max(xs) + 40)
-    top, bottom = (min(by), max(by)) if by else (min(ys) - 40, max(ys) + 40)
-    snap = lambda v, lines, tol=22: min(lines, key=lambda l: abs(l - v)) if lines and min(abs(l - v) for l in lines) <= tol else v
+    # ขอบนอก = ขอบอาคาร แต่ต้องครอบป้ายโซนทุกป้ายด้วย (บางผังมีป้ายอยู่นอกกรอบเส้นโครงสร้าง)
+    left = min(bx) if bx else min(xs) - 40
+    right = max(bx) if bx else max(xs) + 40
+    top = min(by) if by else min(ys) - 40
+    bottom = max(by) if by else max(ys) + 40
+    left, right = min(left, min(xs) - 20), max(right, max(xs) + 20)
+    top, bottom = min(top, min(ys) - 20), max(bottom, max(ys) + 20)
+
+    def snap(v, lines, lo, hi, tol=22):
+        # ปรับให้ตรงเส้นแบ่งโซนที่ใกล้ที่สุด เฉพาะเมื่อยังอยู่ระหว่างป้ายสองป้ายที่ขอบนี้คั่น
+        near = [l for l in lines if abs(l - v) <= tol and lo < l < hi]
+        return min(near, key=lambda l: abs(l - v)) if near else v
     rows = sorted({v[0] for v in labs.values()})
     row_y = {r: sum(v[3] for v in labs.values() if v[0] == r) / sum(1 for v in labs.values() if v[0] == r) for r in rows}
     rows.sort(key=lambda r: row_y[r])
     row_edge = {}
     for i, r in enumerate(rows):
-        t = top if i == 0 else snap((row_y[rows[i - 1]] + row_y[r]) / 2, hlines)
-        b = bottom if i == len(rows) - 1 else snap((row_y[r] + row_y[rows[i + 1]]) / 2, hlines)
+        t = top if i == 0 else snap((row_y[rows[i - 1]] + row_y[r]) / 2, hlines, row_y[rows[i - 1]], row_y[r])
+        b = bottom if i == len(rows) - 1 else snap((row_y[r] + row_y[rows[i + 1]]) / 2, hlines, row_y[r], row_y[rows[i + 1]])
         row_edge[r] = (t, b)
     out = {}
     for r in rows:
         cells = sorted(((v[2], code) for code, v in labs.items() if v[0] == r))
         for i, (cx, code) in enumerate(cells):
-            l = left if i == 0 else snap((cells[i - 1][0] + cx) / 2, vlines)
-            rr = right if i == len(cells) - 1 else snap((cx + cells[i + 1][0]) / 2, vlines)
+            l = left if i == 0 else snap((cells[i - 1][0] + cx) / 2, vlines, cells[i - 1][0], cx)
+            rr = right if i == len(cells) - 1 else snap((cx + cells[i + 1][0]) / 2, vlines, cx, cells[i + 1][0])
             t, b = row_edge[r]
+            if (rr - l) * s < 0.3 or (b - t) * s < 0.3:
+                continue  # ช่องแคบผิดปกติ (ป้ายซ้อนกัน) ข้ามไป
             out[code] = [round((l - x0) * s, 2), round((t - y0) * s, 2), round((rr - x0) * s, 2), round((b - y0) * s, 2)]
     return out
 
