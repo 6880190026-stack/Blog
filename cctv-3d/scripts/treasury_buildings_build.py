@@ -86,8 +86,13 @@ def main():
             levels = json.load(open(os.path.join(d, f'{code}-levels.json')))
             os.remove(os.path.join(d, f'{code}-levels.json'))
             os.replace(os.path.join(d, f'{code}-register.xlsx'), os.path.join(d, 'register.xlsx'))
+            walls = []
             for lv in levels:
                 os.replace(os.path.join(d, f'{code}-F{lv["level"]}.png'), os.path.join(d, f'F{lv["level"]}.png'))
+                wj = os.path.join(d, f'{code}-F{lv["level"]}.walls.json')
+                if os.path.exists(wj):
+                    os.replace(wj, os.path.join(d, f'W{lv["level"]}.json'))
+                    walls.append(lv['level'])
             for ln in out.splitlines():
                 if ln.startswith('คำเตือน:'):
                     report.append(f'{code}: {ln[9:].strip()}')
@@ -123,7 +128,7 @@ def main():
             manifest.append({'code': code, 'province': prov, 'name': b['name'], 'floors': max([lv['level'] for lv in levels] or [1]),
                              'width': a.width_m, 'depth': max(lv['depth'] for lv in levels) if levels else 23.7,
                              'levels': [{'floor': lv['level'], 'name': lv['name'], 'width_m': lv['width'], 'depth_m': lv['depth']} for lv in levels],
-                             'plans': [lv['level'] for lv in levels], 'items': count, 'dir': f'{prov}/{code}'})
+                             'plans': [lv['level'] for lv in levels], 'walls': walls, 'items': count, 'dir': f'{prov}/{code}'})
             print(f'{code:12} {prov:14} ระดับ {len(levels):2} ครุภัณฑ์ {count:5} · {b["name"]}')
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

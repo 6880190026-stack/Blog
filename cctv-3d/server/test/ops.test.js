@@ -239,6 +239,20 @@ if (!process.env.TEST_DATABASE_URL) {
     assert.equal(a, 2);
   });
 
+  test('ผนังห้องรายชั้น: admin บันทึกได้ · ตรวจรูปแบบ/ขอบเขต · ผู้ดูอ่านได้ · ส่งว่าง = ลบ', async () => {
+    const w = [[1, 1, 10, 1], [10, 1, 10, 8.256]];
+    assert.equal((await viewer.call('PUT', `/api/sites/${site.id}/walls/1`, { segments: w })).status, 403);
+    assert.equal((await admin.call('PUT', `/api/sites/${site.id}/walls/99`, { segments: w })).status, 400);
+    assert.equal((await admin.call('PUT', `/api/sites/${site.id}/walls/1`, { segments: [[1, 2, 3]] })).status, 400);
+    assert.equal((await admin.call('PUT', `/api/sites/${site.id}/walls/1`, { segments: [[1, 2, 3, 99999]] })).status, 400);
+    const ok = await admin.call('PUT', `/api/sites/${site.id}/walls/1`, { segments: w });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    const got = (await viewer.call('GET', `/api/sites/${site.id}/walls`)).body;
+    assert.deepEqual(got['1'], [[1, 1, 10, 1], [10, 1, 10, 8.26]]);
+    await admin.call('PUT', `/api/sites/${site.id}/walls/1`, { segments: [] });
+    assert.equal((await viewer.call('GET', `/api/sites/${site.id}/walls`)).body['1'], undefined);
+  });
+
   test('ลบไซต์ถาวร: เฉพาะ Central Admin ต้องพิมพ์รหัสยืนยัน ลบผัง ทะเบียน ประวัติ และไฟล์', async () => {
     const plan = new FormData();
     plan.append('file', new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>'], { type: 'image/svg+xml' }), 'F1.svg');

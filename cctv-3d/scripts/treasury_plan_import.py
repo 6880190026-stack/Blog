@@ -14,6 +14,7 @@
   python3 treasury_plan_import.py ผัง.pdf --office KBI --province กระบี่ --site-code KBI --width-m 40 --out ./out
 """
 import argparse
+import json
 import html
 import os
 import re
@@ -23,6 +24,13 @@ from collections import Counter, defaultdict
 
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
+
+try:  # ผนังห้องจากเส้นเวกเตอร์ (ไม่บังคับ: ต้องมี PyMuPDF)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import pymupdf  # noqa: F401
+    from treasury_walls import extract_walls
+except ImportError:
+    extract_walls = None
 
 TYPE_NAMES = {
     'C': 'คอมพิวเตอร์', 'M': 'จอภาพ', 'ML': 'จอภาพ LED', 'AIO': 'คอมพิวเตอร์ All in One', 'NB': 'โน้ตบุ๊ก', 'TB': 'แท็บเล็ต',
@@ -135,6 +143,7 @@ def main():
     ap.add_argument('--site-code', default='', help='รหัสอาคารในผังอาคาร 3 มิติ (สร้างไว้ก่อนนำเข้า) เว้นว่าง = ไม่เชื่อม')
     ap.add_argument('--width-m', type=float, default=40.0, help='ความกว้างจริงของผังที่ตัดแล้ว (เมตร) ใช้แปลงตำแหน่งจุด')
     ap.add_argument('--dpi', type=int, default=150)
+    ap.add_argument('--wall-layer', default='0', help='เลเยอร์ใน PDF ที่เป็นโครงสร้างอาคาร (ผนัง) ใช้ยกเป็นผนังห้องในผัง 3 มิติ')
     ap.add_argument('--out', default='.')
     ap.add_argument('--sections', action='store_true',
                     help='อาคารที่ชั้นเดียวมีหลายแผ่นผัง (แยกส่วนงาน / ผังขยาย / ผังรวม): รายการในหน้าตารางผูกกับหน้าผังก่อนหน้า '
@@ -311,6 +320,15 @@ def main():
             a.pdf, base)
         floor_dims[f] = (a.width_m, round(a.width_m * (y1 - y0) / (x1 - x0), 1))
         transparent_plan(base + '.png')
+        # ผนังห้องจากเส้นเวกเตอร์ในผัง (ถ้ามี PyMuPDF และผังมีเลเยอร์โครงสร้าง) → <office>-F<n>.walls.json
+        if extract_walls:
+            try:
+                segs = extract_walls(a.pdf, info['page'], info['crop'], a.width_m, a.wall_layer)
+                if segs:
+                    with open(base + '.walls.json', 'w') as fh:
+                        json.dump(segs, fh)
+            except Exception as e:  # ผนังเป็นส่วนเสริม อ่านไม่ได้ก็นำเข้าผังต่อได้
+                print(f'คำเตือน: อ่านเส้นผนังชั้น {f} ไม่ได้ ({e})')
 
     def pos(floor, num, zone):
         """(x, y, ประมาณ?) ตำแหน่งจากเลขจุด ถ้าไม่พบเลขจุดใช้ตำแหน่งป้ายโซนแทน (ประมาณ)"""

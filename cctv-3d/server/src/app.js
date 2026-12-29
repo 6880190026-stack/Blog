@@ -446,6 +446,37 @@ export function createApp() {
     toNodeStream(obj.stream).on('error', () => res.destroy()).pipe(res);
   });
 
+  // ---------------------------------------------------------------- ผนังห้องรายชั้น (ผัง 3 มิติ)
+  // [[x1, y1, x2, y2], ...] หน่วยเมตร ได้จากสคริปต์แปลงผัง PDF (treasury_walls.py) ผ่าน cli import-batch
+  app.get('/api/sites/:id/walls', requireRole('viewer'), async (req, res) => {
+    const site = await getSite(req, req.params.id);
+    const rows = (await q('SELECT floor, segments FROM floor_walls WHERE site_id=$1', [site.id])).rows;
+    res.json(Object.fromEntries(rows.map((r) => [r.floor, r.segments])));
+  });
+  app.put('/api/sites/:id/walls/:floor', requireRole('admin'), async (req, res) => {
+    const site = await getSite(req, req.params.id);
+    const floor = Number(req.params.floor);
+    const reg = await currentRegister(site.id);
+    const f = reg.data.floors.find((x) => x.floor === floor);
+    if (!f) throw httpError(400, `ไซต์นี้ไม่มีชั้น ${req.params.floor}`);
+    const segs = req.body?.segments;
+    if (!Array.isArray(segs) || segs.length > 20000) throw httpError(400, 'segments ต้องเป็นรายการไม่เกิน 20,000 เส้น');
+    const lim = Math.max(f.width_m || 0, f.depth_m || 0, 1) * 1.5;
+    const clean = [];
+    for (const g of segs) {
+      if (!Array.isArray(g) || g.length !== 4 || !g.every((v) => Number.isFinite(v) && v >= -5 && v <= lim)) throw httpError(400, 'แต่ละเส้นต้องเป็น [x1, y1, x2, y2] หน่วยเมตรในขอบเขตผัง');
+      clean.push(g.map((v) => Math.round(v * 100) / 100));
+    }
+    if (!clean.length) await q('DELETE FROM floor_walls WHERE site_id=$1 AND floor=$2', [site.id, floor]);
+    else {
+      await q(`INSERT INTO floor_walls (site_id, floor, segments, updated_by) VALUES ($1,$2,$3,$4)
+        ON CONFLICT (site_id, floor) DO UPDATE SET segments=EXCLUDED.segments, updated_at=now(), updated_by=EXCLUDED.updated_by`,
+      [site.id, floor, JSON.stringify(clean), req.user.id]);
+    }
+    await audit(req, 'walls_updated', { siteId: site.id, target: `F${floor}`, detail: { segments: clean.length } });
+    res.json({ floor, segments: clean.length });
+  });
+
   // ---------------------------------------------------------------- ข้อมูลสด
   app.post('/api/sites/:id/ping', requireRole('operator'), async (req, res) => {
     const site = await getSite(req, req.params.id);

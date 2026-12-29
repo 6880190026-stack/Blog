@@ -45,7 +45,9 @@ const state = {
   routing: null,                           // กล้องที่กำลังลากเส้นทางสาย (Shift+คลิกบนผัง)
   assetPoints: [],                         // จุดติดตั้งครุภัณฑ์จากทะเบียนสินทรัพย์
   showAssets: true,
-  showZones: true,                         // โซน (รหัสหน้าเลขจุด เช่น 1A2) เป็นพื้นที่สีบนผัง
+  showZones: true,
+  walls: {},                               // floor → [[x1,y1,x2,y2], ...] ผนังห้องจากผัง PDF (เมตร)
+  showWalls: true,                         // โซน (รหัสหน้าเลขจุด เช่น 1A2) เป็นพื้นที่สีบนผัง
   detail: 'auto',                          // 'auto' | 'simple' | 'full' — จุดครุภัณฑ์แบบหมุดเดียว หรือแสดงทุกชิ้น
   blueprint: true,                         // BLUEPRINT: ผังเส้นสีฟ้าบนพื้นน้ำเงินแบบพิมพ์เขียว
   hiddenTypes: new Set(),                  // ประเภทครุภัณฑ์ที่ซ่อนจากคำอธิบายสัญลักษณ์
@@ -219,7 +221,9 @@ function buildScene() {
     edge.position.y = y;
     g.add(edge);
     // ภาพผัง
-    const planMat = new THREE.MeshBasicMaterial({ color: planTint(), transparent: true, depthWrite: false, side: THREE.DoubleSide, opacity: 0.95 });
+    const hasWalls = state.showWalls && state.walls[f.floor]?.length;
+    // มีผนังห้องแล้ว ภาพผังจางลงเป็นพื้นหลัง (ผนัง 3 มิติแทนเส้นผนังในภาพ)
+    const planMat = new THREE.MeshBasicMaterial({ color: planTint(), transparent: true, depthWrite: false, side: THREE.DoubleSide, opacity: hasWalls ? 0.55 : 0.95 });
     const plan = new THREE.Mesh(new THREE.PlaneGeometry(f.width_m, f.depth_m), planMat);
     plan.rotation.x = -Math.PI / 2;
     plan.position.y = y;
@@ -238,6 +242,7 @@ function buildScene() {
     g.add(label);
     floorGroups[f.floor] = g;
     world.add(g);
+    if (hasWalls) addWalls(g, f);
   }
 
   if (blueprintOn() && site.floors.length) {
@@ -374,6 +379,45 @@ function addAssetPoint(p) {
     g.add(lab);
     pointLabels.push(lab);
   }
+}
+
+// ------------------------------------------------------------------ ผนังห้อง (แบบ Pascal Editor: ผนังเตี้ยตัดครึ่ง มองเห็นภายในห้อง)
+// ผนังแต่ละเส้นเป็นกล่องบาง รวมเป็นรูปทรงเดียวต่อชั้นเพื่อให้วาดเร็ว + เส้นขอบบนสีเข้มให้เห็นห้องชัด
+const WALL_T = 0.14;
+function addWalls(g, f) {
+  const segs = state.walls[f.floor];
+  const H = state.floorFilter === 'all' ? 0.9 : 1.5;     // ดูทุกชั้นผนังเตี้ยลง ไม่บังชั้นล่าง
+  const y0 = floorY(f.floor);
+  const pos = [], nor = [], top = [];
+  const quad = (a, b, c, d, n) => { for (const v of [a, b, c, a, c, d]) { pos.push(...v); nor.push(...n); } };
+  for (const [x1, y1, x2, y2] of segs) {
+    const A = toScene(f.floor, x1, y1), B = toScene(f.floor, x2, y2);
+    const dx = B.x - A.x, dz = B.z - A.z, len = Math.hypot(dx, dz);
+    if (len < 0.05) continue;
+    const nx = -dz / len * WALL_T / 2, nz = dx / len * WALL_T / 2;   // ครึ่งความหนาตั้งฉากกับแนวผนัง
+    const ex = dx / len * WALL_T / 2, ez = dz / len * WALL_T / 2;    // ยื่นปลายผนังให้มุมชนกันสนิท
+    const p = (x, z, y) => [x, y, z];
+    const a0 = [A.x - ex + nx, A.z - ez + nz], a1 = [A.x - ex - nx, A.z - ez - nz];
+    const b0 = [B.x + ex + nx, B.z + ez + nz], b1 = [B.x + ex - nx, B.z + ez - nz];
+    const lo = y0, hi = y0 + H;
+    const n1 = [nx / (WALL_T / 2), 0, nz / (WALL_T / 2)];
+    quad(p(...a0, lo), p(...b0, lo), p(...b0, hi), p(...a0, hi), n1);
+    quad(p(...b1, lo), p(...a1, lo), p(...a1, hi), p(...b1, hi), n1.map((v) => -v));
+    quad(p(...a0, hi), p(...b0, hi), p(...b1, hi), p(...a1, hi), [0, 1, 0]);
+    quad(p(...a1, lo), p(...a0, lo), p(...a0, hi), p(...a1, hi), [-dx / len, 0, -dz / len]);
+    quad(p(...b0, lo), p(...b1, lo), p(...b1, hi), p(...b0, hi), [dx / len, 0, dz / len]);
+    top.push(A.x, hi + 0.01, A.z, B.x, hi + 0.01, B.z);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: isLight() ? 0xffffff : 0xcbd5e1, emissive: isLight() ? 0x8b95a5 : 0x1e293b, emissiveIntensity: 0.55, roughness: 0.9, metalness: 0,
+    side: THREE.DoubleSide, transparent: true, opacity: state.floorFilter === 'all' ? 0.85 : 0.96 }));
+  mesh.renderOrder = 1;
+  g.add(mesh);
+  const tg = new THREE.BufferGeometry();
+  tg.setAttribute('position', new THREE.Float32BufferAttribute(top, 3));
+  g.add(new THREE.LineSegments(tg, new THREE.LineBasicMaterial({ color: isLight() ? 0x334155 : 0x0f172a, transparent: true, opacity: 0.7 })));
 }
 
 // ------------------------------------------------------------------ โซนเป็นพื้นที่สี
@@ -727,10 +771,11 @@ function renderFloorTabs() {
   }
 }
 function setFloor(v) {
-  const before = simpleAssets();
+  const before = simpleAssets(), wasAll = state.floorFilter === 'all';
   state.floorFilter = v;
-  // ดูทุกชั้น = จุดละหนึ่งหมุด · เลือกชั้นเดียว = ทุกชิ้น → วาดใหม่เมื่อเปลี่ยน
-  if (state.assetPoints.length && before !== simpleAssets()) buildScene();
+  // ดูทุกชั้น = จุดละหนึ่งหมุด ผนังเตี้ย · เลือกชั้นเดียว = ทุกชิ้น ผนังสูง → วาดใหม่เมื่อเปลี่ยน
+  const wallsChange = Object.keys(state.walls || {}).length && wasAll !== (v === 'all');
+  if ((state.assetPoints.length && before !== simpleAssets()) || wallsChange) buildScene();
   applyFloorFilter();
   renderFloorTabs();
   renderList();
@@ -1357,6 +1402,7 @@ function renderViewTools() {
     + `<button data-v="top" class="${state.view === 'top' ? 'active' : ''}" title="มองจากด้านบนเหมือนผัง 2 มิติ">TOP 2D</button>`
     + `<button data-v="cable" title="แสดงสาย LAN ทั้งหมด / เฉพาะอุปกรณ์ที่เลือก / ซ่อน">${cableTxt}</button>`
     + (state.assetPoints.length ? `<button data-v="assets" class="${state.showAssets ? 'active' : ''}" title="แสดงจุดติดตั้งครุภัณฑ์จากทะเบียน">ครุภัณฑ์ ${state.assetPoints.reduce((a, p) => a + p.items.length, 0)}</button>` : '')
+    + (Object.keys(state.walls || {}).length ? `<button data-v="walls" class="${state.showWalls ? 'active' : ''}" title="ผนังห้องจากผังต้นฉบับ (แบ่งห้องเป็นสัดส่วน)">ผนังห้อง</button>` : '')
     + (state.assetPoints.length && state.showAssets && zones.size ? `<button data-v="zones" class="${state.showZones ? 'active' : ''}" title="ระบายสีพื้นที่ตามโซน (แดง: มีเครื่องดับ · เขียว: ออนไลน์)">โซน ${zones.size}</button>` : '')
     + (state.assetPoints.length && state.showAssets ? `<button data-v="detail" title="อัตโนมัติ: ดูทุกชั้นแสดงจุดละหนึ่งหมุด เลือกชั้นเดียวแสดงทุกชิ้น">${{ auto: 'แสดง: อัตโนมัติ', simple: 'แสดง: จุดละหมุด', full: 'แสดง: ทุกชิ้น' }[state.detail]}</button>` : '');
 }
@@ -1383,6 +1429,9 @@ function setViewMode(v) {
     buildScene();
     renderList();
     renderAssetLegend();
+  } else if (v === 'walls') {
+    state.showWalls = !state.showWalls;
+    buildScene();
   } else if (v === 'zones') {
     state.showZones = !state.showZones;
     if (state.selected?.kind === 'zone') closePanel();
@@ -2232,9 +2281,11 @@ async function focusEquipment(siteId, eqId) {
   }
 }
 async function loadAssetPoints(id) {
-  const [pts, sw] = await Promise.all([api(`/sites/${id}/asset-points`).catch(() => []),
-    api(`/v1/software?siteId=${id}&limit=5000`).then((r) => r.data).catch(() => [])]);
+  const [pts, sw, walls] = await Promise.all([api(`/sites/${id}/asset-points`).catch(() => []),
+    api(`/v1/software?siteId=${id}&limit=5000`).then((r) => r.data).catch(() => []),
+    api(`/sites/${id}/walls`).catch(() => ({}))]);
   state.assetPoints = pts;
+  state.walls = walls || {};
   // ซอฟต์แวร์ / License ที่ผูกกับเครื่องในอาคารนี้ (ชื่อผู้ถือครอง IP บัญชี เซิร์ฟเวอร์ส่งให้เฉพาะ Central Admin)
   state.software = new Map();
   for (const x of sw) if (x.equipmentId) { if (!state.software.has(x.equipmentId)) state.software.set(x.equipmentId, []); state.software.get(x.equipmentId).push(x); }
