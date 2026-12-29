@@ -722,3 +722,8 @@ ul.timeline li { position: relative; } ul.timeline li::before { content: ''; pos
 .tk-toast a { display: block; text-decoration: none; color: inherit; padding: 4px 6px; border-radius: 6px; } .tk-toast a:hover { background: var(--panel-2); }
 .tk-toast .note { display: block; }
 .tk-toast .x { position: absolute; top: 4px; right: 6px; border: 0; background: none; font-size: 18px; color: var(--muted); cursor: pointer; }
+
+/* แผงสรุปโซน */
+.zone-kpis { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
+.zone-types { display: flex; gap: 4px 12px; flex-wrap: wrap; font-size: 12px; margin-bottom: 8px; }
+.zone-types i.sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block; margin-right: 4px; vertical-align: -1px; }

@@ -45,6 +45,7 @@ const state = {
   routing: null,                           // กล้องที่กำลังลากเส้นทางสาย (Shift+คลิกบนผัง)
   assetPoints: [],                         // จุดติดตั้งครุภัณฑ์จากทะเบียนสินทรัพย์
   showAssets: true,
+  showZones: true,                         // โซน (รหัสหน้าเลขจุด เช่น 1A2) เป็นพื้นที่สีบนผัง
   detail: 'auto',                          // 'auto' | 'simple' | 'full' — จุดครุภัณฑ์แบบหมุดเดียว หรือแสดงทุกชิ้น
   blueprint: true,                         // BLUEPRINT: ผังเส้นสีฟ้าบนพื้นน้ำเงินแบบพิมพ์เขียว
   hiddenTypes: new Set(),                  // ประเภทครุภัณฑ์ที่ซ่อนจากคำอธิบายสัญลักษณ์
@@ -140,6 +141,8 @@ let camObjs = {};          // camera_name → {dot, cone, ring}
 let rackObjs = {};         // rack_id → mesh
 let pointObjs = {};        // key → mesh
 let pointLabels = [];      // ป้ายชื่อจุดติดตั้ง แสดงเฉพาะที่อยู่ใกล้กล้อง
+let zoneObjs = {};         // key → {mesh, line}
+let zones = new Map();     // key `${floor}|${code}` → {key, floor, code, points}
 let cableGroup = null;
 let pickables = [];
 
@@ -197,7 +200,7 @@ function disposeTree(obj) {
 function buildScene() {
   disposeTree(world);
   world.clear();
-  floorGroups = {}; camObjs = {}; rackObjs = {}; pointObjs = {}; pointLabels = []; pickables = []; beaconObjs = [];
+  floorGroups = {}; camObjs = {}; rackObjs = {}; pointObjs = {}; pointLabels = []; zoneObjs = {}; pickables = []; beaconObjs = [];
   const site = state.site;
 
   for (const f of site.floors) {
@@ -248,6 +251,7 @@ function buildScene() {
   for (const r of site.racks) addRack(r);
   for (const c of site.cameras) addCamera(c);
   for (const p of state.assetPoints) addAssetPoint(p);
+  buildZones();
   for (const cr of state.changes) addChangeMarker(cr);
   rebuildCables();
   applyFloorFilter();
@@ -378,6 +382,87 @@ function addAssetPoint(p) {
   }
 }
 
+// ------------------------------------------------------------------ โซนเป็นพื้นที่สี
+// โซนมาจากรหัสหน้าเลขจุดติดตั้ง (1A2-15 → โซน 1A2) พื้นที่ = เปลือกนูนรอบจุดในโซน (เผื่อขอบ 1.2 ม.)
+// สี: แดง = มีเครื่องดับ · เขียว = มีเครื่องออนไลน์ · ยังไม่ตรวจ = สีอ่อนต่างกันต่อโซนให้แยกโซนได้
+const ZONE_RE = /^(\d+[A-Z]+\d*)-/i;
+const ZONE_TINTS = [0x60a5fa, 0xa78bfa, 0x2dd4bf, 0xfbbf24, 0xf472b6, 0x38bdf8, 0xfb923c, 0x94a3b8, 0x818cf8, 0x4ade80];
+const zoneCode = (p) => ZONE_RE.exec(p.pointCode || '')?.[1]?.toUpperCase() || null;
+function zoneStats(z) {
+  const items = z.points.flatMap((p) => p.items);
+  const sts = items.map(assetStatus);
+  return { items, down: sts.filter(isDown).length, online: sts.filter((x) => x === 'ONLINE').length };
+}
+function hull(pts) {
+  const a = [...pts].sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+  const cross = (o, p, q) => (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0]);
+  const lo = [], up = [];
+  for (const p of a) { while (lo.length >= 2 && cross(lo.at(-2), lo.at(-1), p) <= 0) lo.pop(); lo.push(p); }
+  for (const p of a.reverse()) { while (up.length >= 2 && cross(up.at(-2), up.at(-1), p) <= 0) up.pop(); up.push(p); }
+  return lo.slice(0, -1).concat(up.slice(0, -1));
+}
+function buildZones() {
+  zones = new Map();
+  for (const p of state.assetPoints) {
+    const c = zoneCode(p);
+    if (!c) continue;
+    const k = `${p.floor}|${c}`;
+    if (!zones.has(k)) zones.set(k, { key: k, floor: p.floor, code: c, points: [] });
+    zones.get(k).points.push(p);
+  }
+  if (!state.showZones || !state.showAssets) return;
+  let i = 0;
+  for (const z of [...zones.values()].sort((a, b) => a.code.localeCompare(b.code))) {
+    const g = floorGroups[z.floor];
+    if (!g) continue;
+    const corners = [];
+    for (const p of z.points) {
+      // ครอบแผ่นจุดติดตั้ง (จุดที่มีหลายชิ้นแผ่นกว้างตามจำนวน) + เผื่อขอบ
+      const pad = (simpleAssets() ? 1.2 : Math.ceil(Math.sqrt(p.items.length)) * 1.15 / 2 + 0.2) + 0.8;
+      const c = toScene(z.floor, p.x, p.y);
+      for (const [dx, dz] of [[-pad, -pad], [pad, -pad], [pad, pad], [-pad, pad]]) corners.push([c.x + dx, c.z + dz]);
+    }
+    const hp = hull(corners);
+    if (hp.length < 3) continue;
+    const st = zoneStats(z);
+    const color = st.down ? 0xef4444 : st.online ? 0x22c55e : ZONE_TINTS[i++ % ZONE_TINTS.length];
+    const shape = new THREE.Shape(hp.map(([x, zz]) => new THREE.Vector2(x, -zz)));
+    const mesh = new THREE.Mesh(new THREE.ShapeGeometry(shape),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.3, depthWrite: false, side: THREE.DoubleSide }));
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.y = floorY(z.floor) + 0.015;
+    mesh.renderOrder = 2;
+    mesh.userData = { kind: 'zone', id: z.key };
+    g.add(mesh);
+    pickables.push(mesh);
+    const y = floorY(z.floor) + 0.02;
+    const line = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(hp.map(([x, zz]) => new THREE.Vector3(x, y, zz))),
+      new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.85 }));
+    g.add(line);
+    zoneObjs[z.key] = { mesh, line };
+  }
+  highlightZone();
+}
+function highlightZone() {
+  const sel = state.selected?.kind === 'zone' ? state.selected.id : null;
+  for (const [k, o] of Object.entries(zoneObjs)) o.mesh.material.opacity = k === sel ? 0.5 : sel ? 0.14 : 0.3;
+}
+function renderZonePanel(key) {
+  const z = zones.get(key);
+  if (!z) return closePanel();
+  const st = zoneStats(z);
+  const types = {};
+  for (const i of st.items) types[i.typeCode] = (types[i.typeCode] || 0) + 1;
+  $('panelBody').innerHTML = `<h2>โซน ${esc(z.code)}</h2>
+    <div class="note">ชั้น ${z.floor} · ${z.points.length} จุดติดตั้ง · ครุภัณฑ์ ${st.items.length} ชิ้น</div>
+    <div class="zone-kpis"><span class="badge ${st.down ? 'off' : 'unk'}">ดับ ${st.down}</span><span class="badge on">ออนไลน์ ${st.online}</span><span class="badge unk">ยังไม่ตรวจ ${st.items.length - st.down - st.online}</span></div>
+    <div class="zone-types">${Object.entries(types).sort((a, b) => b[1] - a[1]).map(([t, n]) => `<span><i class="sw" style="background:${typeColorCss(t)}"></i>${esc(TYPE_LABEL[t] || t)} ${n}</span>`).join('')}</div>
+    <table class="grid"><tr><th>จุด</th><th>ครุภัณฑ์</th><th>สถานะ</th></tr>
+    ${z.points.sort((a, b) => String(a.pointCode).localeCompare(String(b.pointCode), 'th', { numeric: true })).map((p) => { const d = p.items.filter((i) => isDown(assetStatus(i))).length;
+      return `<tr class="${d ? 'open' : ''}"><td><a href="#" data-zpt="${esc(p.key)}">${esc(p.pointCode)}</a></td><td>${p.items.length} ชิ้น</td><td>${d ? `<b style="color:var(--off)">ดับ ${d}</b>` : '–'}</td></tr>`; }).join('')}</table>`;
+  $('panelBody').querySelectorAll('[data-zpt]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); select('point', a.dataset.zpt, true); }));
+}
+
 /** ตำแหน่งที่คำขอเปลี่ยนแปลงอ้างถึง: ย้าย/ติดตั้งเพิ่ม = ตำแหน่งใหม่ เปลี่ยน/ถอด = ตำแหน่งปัจจุบัน */
 function changeTarget(cr) {
   const p = cr.payload || {};
@@ -427,7 +512,8 @@ function renderAssetLegend() {
   const types = Object.entries(counts).sort((a, b) => b[1] - a[1]);
   box.hidden = !types.length || !state.showAssets;
   const pinNote = simpleAssets() ? `<div class="legend-note"><b>จุดละหนึ่งหมุด</b> <i style="background:#22c55e"></i>มีเครื่องออนไลน์ <i style="background:#ef4444"></i>มีเครื่องดับ <i style="background:${isLight() ? '#475569' : '#e2e8f0'}"></i>ยังไม่ตรวจ<br>เลือกชั้น (F1, F2 …) หรือคลิกหมุดเพื่อดูทุกชิ้น</div>` : '';
-  box.innerHTML = pinNote + types.map(([t, n]) => `<button type="button" data-type="${esc(t)}" class="${state.hiddenTypes.has(t) ? 'off' : ''}" title="คลิกเพื่อซ่อน/แสดง">
+  const zoneNote = state.showZones && zones.size ? `<div class="legend-note"><b>พื้นที่สี = โซน</b> <i style="background:#ef4444"></i>มีเครื่องดับ <i style="background:#22c55e"></i>ออนไลน์<br>สีอ่อนอื่น = ยังไม่ตรวจ · คลิกพื้นที่เพื่อดูสรุปโซน</div>` : '';
+  box.innerHTML = zoneNote + pinNote + types.map(([t, n]) => `<button type="button" data-type="${esc(t)}" class="${state.hiddenTypes.has(t) ? 'off' : ''}" title="คลิกเพื่อซ่อน/แสดง">
     <i style="background:${typeColorCss(t)}"></i>${esc(TYPE_LABEL[t] || t)} <b>${n}</b></button>`).join('');
 }
 $('assetLegend')?.addEventListener('click', (e) => {
@@ -681,7 +767,8 @@ function select(kind, id, fly = false) {
     applyFloorFilter();
     renderFloorTabs();
   }
-  if (fly) flyTo(toScene(dev.floor, dev.x_m, dev.y_m), kind === 'point' ? 9 : 30);
+  if (fly) flyTo(toScene(dev.floor, dev.x_m, dev.y_m), kind === 'point' ? 9 : kind === 'zone' ? 18 : 30);
+  highlightZone();
   if (state.routing && state.routing !== id) stopRouting();
   applyFloorFilter();
   renderList();
@@ -690,10 +777,12 @@ function select(kind, id, fly = false) {
 function devOf(kind, id) {
   if (kind === 'camera') return state.site.cameras.find((c) => c.camera_name === id);
   if (kind === 'point') { const p = state.assetPoints.find((x) => x.key === id); return p && { floor: p.floor, x_m: p.x, y_m: p.y }; }
+  if (kind === 'zone') { const z = zones.get(id); return z && { floor: z.floor, x_m: z.points.reduce((a, p) => a + p.x, 0) / z.points.length, y_m: z.points.reduce((a, p) => a + p.y, 0) / z.points.length }; }
   return state.site.racks.find((r) => r.rack_id === id);
 }
 function closePanel() {
   state.selected = null;
+  highlightZone();
   stopRouting();
   applyFloorFilter();
   stopLive();
@@ -712,6 +801,7 @@ function renderPanel() {
   stopLive();
   if (s.kind === 'camera') renderCameraPanel(s.id);
   else if (s.kind === 'point') renderPointPanel(s.id);
+  else if (s.kind === 'zone') renderZonePanel(s.id);
   else renderRackPanel(s.id);
   if (!can('operator')) $('panelBody').querySelectorAll('[data-act],[data-ptz]').forEach((b) => { b.disabled = true; b.title = 'สิทธิ์ผู้ดูใช้คำสั่งกล้องไม่ได้'; });
   if (wasHidden) resize();
@@ -1144,7 +1234,7 @@ canvasEl.addEventListener('pointerdown', (ev) => {
   }
   const hit = pick(ev);
   down = { x: ev.clientX, y: ev.clientY, hit };
-  if (state.edit && hit && ev.button === 0 && hit.object.userData.kind !== 'point') {
+  if (state.edit && hit && ev.button === 0 && !['point', 'zone'].includes(hit.object.userData.kind)) {
     const { kind, id } = hit.object.userData;
     const dev = kind === 'camera' ? state.site.cameras.find((c) => c.camera_name === id) : state.site.racks.find((r) => r.rack_id === id);
     dragging = { kind, id, dev, plane: new THREE.Plane(new THREE.Vector3(0, 1, 0), -floorY(dev.floor)) };
@@ -1172,6 +1262,7 @@ canvasEl.addEventListener('pointermove', (ev) => {
     const rect = stage.getBoundingClientRect();
     let text = id;
     if (kind === 'camera') { const c = state.site.cameras.find((x) => x.camera_name === id); text = `${id} · ${ipText(c?.ip) || '—'}`; }
+    else if (kind === 'zone') { const z = zones.get(id); const st = z && zoneStats(z); text = z ? `โซน ${z.code} · ${z.points.length} จุด · ${st.items.length} ชิ้น${st.down ? ` · ดับ ${st.down}` : ''}` : id; }
     else if (kind === 'point') { const pt = state.assetPoints.find((x) => x.key === id); text = `จุด ${pt?.pointCode || ''} · ${pt?.items.map((i) => i.assetTag).slice(0, 4).join(', ')}${pt?.items.length > 4 ? ' …' : ''}`; }
     else text = state.site.racks.find((r) => r.rack_id === id)?.name || id;
     tip.textContent = text;
@@ -1242,6 +1333,7 @@ function renderViewTools() {
     + `<button data-v="top" class="${state.view === 'top' ? 'active' : ''}" title="มองจากด้านบนเหมือนผัง 2 มิติ">TOP 2D</button>`
     + `<button data-v="cable" title="แสดงสาย LAN ทั้งหมด / เฉพาะอุปกรณ์ที่เลือก / ซ่อน">${cableTxt}</button>`
     + (state.assetPoints.length ? `<button data-v="assets" class="${state.showAssets ? 'active' : ''}" title="แสดงจุดติดตั้งครุภัณฑ์จากทะเบียน">ครุภัณฑ์ ${state.assetPoints.reduce((a, p) => a + p.items.length, 0)}</button>` : '')
+    + (state.assetPoints.length && state.showAssets && zones.size ? `<button data-v="zones" class="${state.showZones ? 'active' : ''}" title="ระบายสีพื้นที่ตามโซน (แดง: มีเครื่องดับ · เขียว: ออนไลน์)">โซน ${zones.size}</button>` : '')
     + (state.assetPoints.length && state.showAssets ? `<button data-v="detail" title="อัตโนมัติ: ดูทุกชั้นแสดงจุดละหนึ่งหมุด เลือกชั้นเดียวแสดงทุกชิ้น">${{ auto: 'แสดง: อัตโนมัติ', simple: 'แสดง: จุดละหมุด', full: 'แสดง: ทุกชิ้น' }[state.detail]}</button>` : '');
 }
 function viewCenter() {
@@ -1267,6 +1359,10 @@ function setViewMode(v) {
     buildScene();
     renderList();
     renderAssetLegend();
+  } else if (v === 'zones') {
+    state.showZones = !state.showZones;
+    if (state.selected?.kind === 'zone') closePanel();
+    buildScene();
   } else if (v === 'detail') {
     state.detail = { auto: 'simple', simple: 'full', full: 'auto' }[state.detail];
     buildScene();
