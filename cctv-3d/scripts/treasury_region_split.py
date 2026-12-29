@@ -175,6 +175,11 @@ def main():
             for f, w, h in re.findall(r'ชั้น (-?\d+): ผัง \S+ ขนาดที่ใช้คำนวณ ([\d.]+) × ([\d.]+) m', out):
                 os.replace(os.path.join(d, f"{g['code']}-F{f}.png"), os.path.join(d, f'F{f}.png'))
                 dims[int(f)] = (float(w), float(h))
+                # ผนังห้องและช่องโซนจากเส้นเวกเตอร์ (มีเมื่อติดตั้ง PyMuPDF)
+                for ext, pre in (('walls', 'W'), ('zones', 'Z')):
+                    src_j = os.path.join(d, f"{g['code']}-F{f}.{ext}.json")
+                    if os.path.exists(src_j):
+                        os.replace(src_j, os.path.join(d, f'{pre}{f}.json'))
             # รหัสซ้ำข้ามอาคาร: เก็บไว้ที่อาคารแรก
             wb = load_workbook(os.path.join(d, 'register.xlsx'))
             ws = wb['Equipment']
@@ -205,6 +210,7 @@ def main():
             depth = max((h for _, h in dims.values()), default=24.0)
             item = {'code': g['code'], 'province': g['province'], 'name': g['building'], 'floors': max(1, floors), 'width': a.width_m,
                     'depth': depth, 'plans': sorted(dims), 'items': count, 'pages': [g['pages'][0], g['pages'][-1]],
+                    'walls': sorted(f for f in dims if os.path.exists(os.path.join(d, f'W{f}.json'))),
                     'dir': os.path.relpath(d, a.out)}
             manifest.append(item)
             for w in re.findall(r'^คำเตือน: (.+)$', out, re.M):

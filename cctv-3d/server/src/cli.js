@@ -23,6 +23,9 @@
 //   node src/cli.js import-software <ไฟล์ .xlsx ในถัง>
 //       นำเข้าทะเบียนซอฟต์แวร์ / License (เหมือนปุ่ม IMPORT EXCEL ในหน้าซอฟต์แวร์) จับคู่เครื่องด้วย Sticker แล้วลบไฟล์ออกจากถัง
 //
+//   node src/cli.js import-geometry <prefix ในถัง> [--only KKN,CMI]
+//       อัปโหลดเฉพาะผนังห้อง/ช่องโซน (W<n>.json, Z<n>.json) ให้อาคารที่มีอยู่แล้ว ไม่แตะผังและครุภัณฑ์
+//
 //   node src/cli.js retire-tags <ไฟล์ .json ในถัง>
 //       เลิกใช้ครุภัณฑ์ตามรายการ {"tags": [...], "reason": "..."}: เอาออกจากผัง และเปลี่ยนสถานะเป็น RETIRED (ไม่ลบถาวร)
 //
@@ -228,6 +231,40 @@ async function retireTags(key) {
   if (skipped) process.exitCode = 1;
 }
 
+/** อัปโหลดเฉพาะผนังห้องและช่องโซน (W<n>.json, Z<n>.json) ให้อาคารที่นำเข้าไว้แล้ว ไม่แตะผัง ทะเบียน หรือครุภัณฑ์
+ *  ใช้ชุดเดียวกับ import-batch (manifest.json) · อาคารที่ยังไม่มีในระบบ หรือจำนวนชั้นไม่ตรงจะข้าม */
+async function importGeometry(prefix) {
+  if (!prefix) return die('ต้องระบุ <prefix>');
+  const only = new Set(flag('only').split(',').map((x) => x.trim().toUpperCase()).filter(Boolean));
+  const m = await store.get(`${prefix}/manifest.json`);
+  const list = JSON.parse((await readAll(m.stream)).toString('utf8')).filter((b) => !only.size || only.has(String(b.code).toUpperCase()));
+  const { call, close } = await session();
+  let walls = 0, zonesN = 0, skipped = 0;
+  try {
+    const provs = await call('GET', '/api/provinces');
+    for (const b of list) {
+      const prov = provs.find((p) => p.name === b.province);
+      const s = prov && (await call('GET', `/api/sites?province=${prov.id}`)).find((x) => x.code.toLowerCase() === String(b.code).toLowerCase());
+      if (!s) { console.log(`ข้าม ${b.code}: ไม่พบอาคารในระบบ`); skipped++; continue; }
+      const floors = new Set(((await call('GET', `/api/sites/${s.id}`)).register.floors || []).map((f) => f.floor));
+      for (const f of b.plans || []) {
+        if (!floors.has(f)) { console.log(`ข้าม ${b.code} ชั้น ${f}: ไม่มีชั้นนี้ในระบบ`); skipped++; continue; }
+        for (const [pre, path, key] of [['W', 'walls', 'segments'], ['Z', 'zones', 'zones']]) {
+          const o = await store.get(`${prefix}/${b.dir}/${pre}${f}.json`).catch(() => null);
+          if (!o) continue;
+          const body = JSON.parse((await readAll(o.stream)).toString('utf8'));
+          try {
+            await call('PUT', `/api/sites/${s.id}/${path}/${f}`, { [key]: body });
+            if (pre === 'W') walls++; else zonesN++;
+          } catch (e) { console.log(`ข้าม ${b.code} ชั้น ${f} ${path}: ${e.message.slice(0, 200)}`); skipped++; }
+        }
+      }
+      console.log(`${b.code}: เสร็จ`);
+    }
+  } finally { close(); }
+  console.log(`อัปโหลดผนัง ${walls} ชั้น · ช่องโซน ${zonesN} ชั้น · ข้าม ${skipped}`);
+}
+
 async function importSoftware(key) {
   if (!key) throw new Error('ระบุไฟล์ในถัง เช่น imports/software.xlsx');
   const sess = await session();
@@ -254,6 +291,7 @@ try {
   else if (cmd === 'reset-mfa') await resetMfa(rest[0]);
   else if (cmd === 'import-software') await importSoftware(rest[0]);
   else if (cmd === 'retire-tags') await retireTags(rest[0]);
+  else if (cmd === 'import-geometry') await importGeometry(rest[0]);
   else if (cmd === 'software-link') {
     const pairs = rest.filter((x, i) => x.includes('=') && rest[i - 1] !== '--note');
     if (!pairs.length) throw new Error('ระบุ <Sticker>=<เลขครุภัณฑ์>');
@@ -274,7 +312,7 @@ try {
     const sess = await session();
     try { const r = (await sess.call('POST', '/api/v1/software/rematch', {})).data; console.log(`จับคู่ซอฟต์แวร์กับเครื่องใหม่: ตรวจ ${r.checked} รายการ ผูกเพิ่ม ${r.linked}`); } finally { sess.close(); }
   }
-  else die('คำสั่งที่มี: create-admin, disable-user, reset-mfa, import-plan, import-batch, import-software, retire-tags, software-rematch, software-link');
+  else die('คำสั่งที่มี: create-admin, disable-user, reset-mfa, import-plan, import-batch, import-software, retire-tags, import-geometry, software-rematch, software-link');
 } catch (e) {
   die(e.message);
 } finally {
