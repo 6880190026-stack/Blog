@@ -120,12 +120,47 @@ const BUILDERS = {
   RA(g, M) { box(g, 0.6, 1.6, 0.8, M.body); box(g, 0.5, 1.4, 0.004, M.dark, 0, 0.1, 0.401); },
 };
 
-/** สร้างโมเดลอุปกรณ์ตามรหัสประเภท คืน { group, height } */
-export function makeDeviceModel(typeCode, color, { glow = 0.12, scale = 1.6 } = {}) {
+// สีตัวเครื่องตามจริง (realistic): คอมพิวเตอร์/จอ/UPS สีดำเทา เครื่องพิมพ์/สแกนเนอร์สีขาวเทา ส่วนสีประจำประเภทเป็นแถบฐานใต้เครื่อง
+const REAL_BODY = { C: 0x2b303b, M: 0x1f232b, ML: 0x1f232b, AIO: 0x2b303b, NB: 0x4b5563, TB: 0x1f232b, U: 0x262a33, SE: 0x2b303b, ST: 0x2b303b,
+  NAS: 0x2b303b, SW: 0x3b4250, H: 0x3b4250, R: 0xe5e7eb, MO: 0xe5e7eb, ME: 0x3b4250, PL: 0xd9dde3, PC: 0xd9dde3, PB: 0xd1d5db, DP: 0xd1d5db,
+  PT: 0xe5e7eb, SC: 0xd1d5db, SR: 0x2b303b, HC: 0x2b303b, PJ: 0xe5e7eb, COPY: 0xd9dde3, RA: 0x1f232b };
+
+/** สร้างโมเดลอุปกรณ์ตามรหัสประเภท คืน { group, height, width }
+ *  realistic: ขนาดเท่าของจริง (เมตร) สีตัวเครื่องตามจริง + แถบสีประจำประเภทที่ฐาน (ให้ตรงกับคำอธิบายสัญลักษณ์) */
+export function makeDeviceModel(typeCode, color, { glow = 0.12, scale = 1.6, realistic = false } = {}) {
   const g = new THREE.Group();
-  const M = mats(color, glow);
+  const M = mats(realistic ? (REAL_BODY[typeCode] ?? 0x3b4250) : color, realistic ? 0.04 : glow);
   (BUILDERS[typeCode] || ((gg, MM) => box(gg, 0.28, 0.28, 0.28, MM.body)))(g, M);
-  g.scale.setScalar(scale);
+  g.scale.setScalar(realistic ? 1 : scale);
   const bb = new THREE.Box3().setFromObject(g);
+  if (realistic) {
+    const w = bb.max.x - bb.min.x + 0.06, d = bb.max.z - bb.min.z + 0.06;
+    const base = new THREE.Mesh(new THREE.BoxGeometry(w, 0.012, d), new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.35, roughness: 0.6 }));
+    base.position.set((bb.max.x + bb.min.x) / 2, -0.004, (bb.max.z + bb.min.z) / 2);
+    g.add(base);
+  }
   return { group: g, height: bb.max.y - bb.min.y, width: Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z) };
+}
+
+/** โต๊ะทำงาน 1.2 × 0.6 ม. สูง 0.75 ม. (พื้นโต๊ะ + ขา 4 ขา) วางที่ y = 0 */
+export const DESK = { w: 1.2, d: 0.6, h: 0.75 };
+export function makeDesk(color = 0xc8a97e) {
+  const g = new THREE.Group();
+  const top = new THREE.MeshStandardMaterial({ color, roughness: 0.75 });
+  const leg = new THREE.MeshStandardMaterial({ color: 0x6b7280, roughness: 0.6 });
+  box(g, DESK.w, 0.03, DESK.d, top, 0, DESK.h - 0.03, 0);
+  for (const [x, z] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) box(g, 0.04, DESK.h - 0.03, 0.04, leg, x * (DESK.w / 2 - 0.04), 0, z * (DESK.d / 2 - 0.04));
+  box(g, DESK.w - 0.1, 0.35, 0.02, leg, 0, DESK.h - 0.4, -DESK.d / 2 + 0.03);   // แผงหลังโต๊ะ
+  return g;
+}
+/** ชั้นวาง/ตู้เก็บอุปกรณ์ (ใช้แทนอุปกรณ์จำนวนมากในจุดเดียว เช่น ห้องเก็บของ) */
+export function makeShelf(levels = 4) {
+  const g = new THREE.Group();
+  const frame = new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.6 });
+  const boxes = new THREE.MeshStandardMaterial({ color: 0x4b5563, roughness: 0.8 });
+  const H = 0.45 * levels;
+  for (const x of [-0.58, 0.58]) for (const z of [-0.2, 0.2]) box(g, 0.03, H, 0.03, frame, x, 0, z);
+  for (let i = 0; i <= levels; i++) box(g, 1.2, 0.02, 0.45, frame, 0, i * 0.45, 0);
+  for (let i = 0; i < levels; i++) for (let k = 0; k < 3; k++) box(g, 0.32, 0.28, 0.34, boxes, -0.38 + k * 0.38, i * 0.45 + 0.02, 0);
+  return g;
 }

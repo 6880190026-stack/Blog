@@ -5,7 +5,7 @@ import { OrbitControls } from '../vendor/three/addons/OrbitControls.js';
 import { mountAssets, route as assetRoute, isAssetRoute, openPlanImport } from './assets-ui.js';
 import { parseCablePath } from './register.js';
 import { typeColor, typeColorCss, TYPE_LABEL } from './type-colors.js';
-import { makeDeviceModel } from './device-models.js';
+import { makeDeviceModel, makeDesk, makeShelf, DESK } from './device-models.js';
 import * as hints from './hints.js';
 
 // ------------------------------------------------------------------ ค่าคงที่
@@ -326,46 +326,59 @@ function addAssetPoint(p) {
   const items = p.items.filter((i) => !state.hiddenTypes.has(i.typeCode)).sort((a, b) => rank(a.typeCode) - rank(b.typeCode));
   if (!items.length) return;
   if (simpleAssets()) { addAssetPin(g, p, items); return; }
-  const cols = Math.ceil(Math.sqrt(items.length));
-  const rows = Math.ceil(items.length / cols);
-  const gap = 1.15;
+  // จัดวางแบบโต๊ะทำงานขนาดจริง (ไม่กางเป็นตารางจนทะลุผนังห้อง)
+  const lay = pointLayout(items);
   const glow = blueprintOn() && !isLight() ? 0.3 : 0.1;
   let top = 0;
-  const center = toScene(p.floor, p.x, p.y, 0.05);
-  // แผ่นพื้นจุดติดตั้ง (เหมือนโต๊ะทำงานในผัง)
-  const pad = new THREE.Mesh(new THREE.BoxGeometry(cols * gap + 0.2, 0.04, rows * gap + 0.2),
-    new THREE.MeshStandardMaterial({ color: items.some((i) => isDown(assetStatus(i))) ? (isLight() ? 0xfbd5d5 : 0x5c1616) : (isLight() ? 0xdbe5f5 : 0x16305c),
-      transparent: true, opacity: 0.85, roughness: 0.9 }));
+  const center = toScene(p.floor, p.x, p.y, 0.02);
+  const down = items.some((i) => isDown(assetStatus(i)));
+  // พรมใต้จุดติดตั้ง (คลิกเลือกจุด) แดงเมื่อมีเครื่องดับ
+  const pad = new THREE.Mesh(new THREE.BoxGeometry(lay.w + 0.3, 0.02, lay.d + 0.3),
+    new THREE.MeshStandardMaterial({ color: down ? (isLight() ? 0xfca5a5 : 0x7f1d1d) : (isLight() ? 0xe2e8f0 : 0x1e3a5f), transparent: true, opacity: 0.7, roughness: 0.95 }));
   pad.position.set(center.x, center.y, center.z);
   pad.userData = { kind: 'point', id: p.key };
   g.add(pad);
   pickables.push(pad);
   pointObjs[p.key] = pad;
-  items.forEach((it, k) => {
-    const col = k % cols, row = Math.floor(k / cols);
-    const { group, height } = makeDeviceModel(it.typeCode, typeColor(it.typeCode), { glow });
-    group.position.set(center.x + (col - (cols - 1) / 2) * gap, center.y + 0.02, center.z + (row - (rows - 1) / 2) * gap);
-    // ไฟสถานะเหนืออุปกรณ์: เขียวออนไลน์ แดงกะพริบเมื่อดับ เหลืองคำเตือน เทาไม่ทราบ (อุปกรณ์ไม่มี IP แสดงเฉพาะเมื่อทะเบียนระบุสถานะ)
+  const tag = (o, item = null) => o.traverse((m) => { if (m.isMesh) { m.userData = { kind: 'point', id: p.key, item }; pickables.push(m); } });
+  for (const d of lay.desks) {
+    const desk = makeDesk(isLight() ? 0xd6bc94 : 0x8b6f4e);
+    desk.position.set(center.x + d.x, center.y, center.z + d.z);
+    tag(desk); g.add(desk);
+  }
+  for (const pl of lay.places) {
+    const it = pl.item;
+    const { group, height } = makeDeviceModel(it.typeCode, typeColor(it.typeCode), { glow, realistic: true });
+    group.position.set(center.x + pl.x, center.y + pl.y, center.z + pl.z);
+    group.rotation.y = pl.rot || 0;
+    // ไฟสถานะเหนืออุปกรณ์: เขียวออนไลน์ แดงกะพริบเมื่อดับ เหลืองคำเตือน (อุปกรณ์ไม่มี IP แสดงเฉพาะเมื่อทะเบียนระบุสถานะ)
     const st = assetStatus(it);
     if (it.ip || st !== 'UNKNOWN') {
-      const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.09, 14, 10), new THREE.MeshBasicMaterial({ color: OP_COLOR[st] || OP_COLOR.UNKNOWN }));
-      beacon.position.set(group.position.x, group.position.y + height + 0.16, group.position.z);
+      const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.05, 12, 8), new THREE.MeshBasicMaterial({ color: OP_COLOR[st] || OP_COLOR.UNKNOWN }));
+      beacon.position.set(group.position.x, group.position.y + height + 0.08, group.position.z);
       beacon.userData = { kind: 'point', id: p.key, item: it.equipmentId };
       g.add(beacon);
       pickables.push(beacon);
       if (isDown(st)) {
         beaconObjs.push(beacon);
-        const halo = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.55, 28), new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.8, side: THREE.DoubleSide }));
+        const halo = new THREE.Mesh(new THREE.RingGeometry(0.22, 0.3, 24), new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.8, side: THREE.DoubleSide }));
         halo.rotation.x = -Math.PI / 2;
-        halo.position.set(group.position.x, center.y + 0.045, group.position.z);
+        halo.position.set(group.position.x, center.y + 0.03, group.position.z);
         g.add(halo);
         beaconObjs.push(halo);
       }
     }
-    group.traverse((o) => { if (o.isMesh) { o.userData = { kind: 'point', id: p.key, item: it.equipmentId }; pickables.push(o); } });
+    tag(group, it.equipmentId);
     g.add(group);
-    top = Math.max(top, height);
-  });
+    top = Math.max(top, pl.y + height);
+  }
+  if (lay.overflow) {
+    // อุปกรณ์ที่เหลือ (เช่น ห้องเก็บของ) แสดงเป็นชั้นวาง ดูรายการครบได้ที่แผงรายละเอียด
+    const shelf = makeShelf(Math.min(4, 1 + Math.ceil(lay.overflow / 12)));
+    shelf.position.set(center.x + lay.shelf.x, center.y, center.z + lay.shelf.z);
+    tag(shelf); g.add(shelf);
+    top = Math.max(top, 1.9);
+  }
   // (ไม่วาดวงแหวนรอบจุดแล้ว: จุดอยู่ในพื้นที่โซนอยู่แล้ว วงแหวนซ้อนกันทำให้ผังรก)
   // ป้ายเลขจุด (ซ่อนไว้ แสดงเมื่อเลือกจุดนั้น)
   if (p.pointCode) {
@@ -379,6 +392,47 @@ function addAssetPoint(p) {
     g.add(lab);
     pointLabels.push(lab);
   }
+}
+
+// ------------------------------------------------------------------ จัดวางอุปกรณ์ในจุดติดตั้ง (ขนาดจริง)
+// RAM / SSD เป็นชิ้นส่วนภายในเครื่อง ไม่วาดแยก (ดูได้ในแผงรายละเอียด)
+// บนโต๊ะ: จอ โน้ตบุ๊ก สแกนเนอร์ เครื่องพิมพ์เล็ก ฯลฯ (2 ชิ้นต่อโต๊ะ) · ข้างโต๊ะ/พื้น: คอมพิวเตอร์ UPS เครื่องพิมพ์เลเซอร์ (3 ชิ้นต่อโต๊ะ)
+// โต๊ะไม่เกิน 4 ตัว (2 × 2 หันหลังชนกัน) ที่เหลือเป็นชั้นวาง ขนาดรวมไม่เกินราว 3 × 2 ม.
+const INTERNAL_PARTS = new Set(['RAM', 'SSD']);
+const ON_DESK = new Set(['M', 'ML', 'AIO', 'NB', 'TB', 'SC', 'PT', 'SR', 'HC', 'ME', 'PB', 'DP', 'ED', 'PJ']);
+const FLOOR_ONLY = new Set(['SE', 'ST', 'COPY', 'RA']);
+function pointLayout(items) {
+  const vis = items.filter((i) => !INTERNAL_PARTS.has(i.typeCode));
+  const deskIt = vis.filter((i) => ON_DESK.has(i.typeCode));
+  const floorIt = vis.filter((i) => !ON_DESK.has(i.typeCode));
+  const nDesk = Math.max(1, Math.min(4, Math.ceil(Math.max(deskIt.length / 2, floorIt.filter((i) => !FLOOR_ONLY.has(i.typeCode)).length / 3))));
+  const cols = nDesk > 1 ? 2 : 1, rows = Math.ceil(nDesk / cols);
+  const desks = Array.from({ length: nDesk }, (_, k) => {
+    const c = k % cols, r = Math.floor(k / cols);
+    // แถวที่สองหันกลับ (โต๊ะหันหลังชนกัน)
+    return { x: (c - (cols - 1) / 2) * (DESK.w + 0.1), z: (r - (rows - 1) / 2) * (DESK.d + 0.05), rot: r % 2 ? Math.PI : 0 };
+  });
+  const places = [];
+  const onTop = [-0.3, 0.3], beside = [[0.42, 0.02], [-0.42, 0.02], [0, 0.55]];
+  let di = 0, fi = 0, big = 0;
+  for (const d of desks) {
+    const flip = d.rot ? -1 : 1;
+    for (const ox of onTop) { const it = deskIt[di]; if (!it) break; di++; places.push({ item: it, x: d.x + ox * flip, y: DESK.h, z: d.z - 0.05 * flip, rot: d.rot }); }
+  }
+  for (const d of desks) {
+    const flip = d.rot ? -1 : 1;
+    for (const [ox, oz] of beside) {
+      while (floorIt[fi] && FLOOR_ONLY.has(floorIt[fi].typeCode)) fi++;
+      const it = floorIt[fi]; if (!it) break; fi++;
+      places.push({ item: it, x: d.x + ox * flip, y: 0, z: d.z + oz * flip, rot: d.rot });
+    }
+  }
+  const w = cols * (DESK.w + 0.1), dd = rows * (DESK.d + 0.05) + 0.6;
+  // เครื่องใหญ่ที่ตั้งพื้น (แม่ข่าย ตู้ Rack เครื่องถ่ายเอกสาร) เรียงด้านข้างกลุ่มโต๊ะ
+  for (const it of floorIt.filter((i) => FLOOR_ONLY.has(i.typeCode)).slice(0, 3)) places.push({ item: it, x: w / 2 + 0.45, y: 0, z: -dd / 2 + 0.4 + big++ * 0.75 });
+  const shown = new Set(places.map((pl) => pl.item));
+  const overflow = vis.filter((i) => !shown.has(i)).length;
+  return { desks, places, overflow, shelf: { x: -w / 2 - 0.7, z: 0 }, w: w + (big ? 1 : 0) + (overflow ? 1.4 : 0), d: Math.max(dd, big * 0.75) };
 }
 
 // ------------------------------------------------------------------ ผนังห้อง (แบบ Pascal Editor: ผนังเตี้ยตัดครึ่ง มองเห็นภายในห้อง)
@@ -456,7 +510,8 @@ function buildZones() {
     const corners = [];
     for (const p of z.points) {
       // ครอบแผ่นจุดติดตั้ง (จุดที่มีหลายชิ้นแผ่นกว้างตามจำนวน) + เผื่อขอบ
-      const pad = (simpleAssets() ? 1.2 : Math.ceil(Math.sqrt(p.items.length)) * 1.15 / 2 + 0.2) + 0.8;
+      const lay = simpleAssets() ? null : pointLayout(p.items);
+      const pad = (lay ? Math.max(lay.w, lay.d) / 2 + 0.2 : 1.2) + 0.6;
       const c = toScene(z.floor, p.x, p.y);
       // จุดรอบวงกลม → เปลือกนูนมีมุมมน (แบบพื้นที่โซนของ Pascal Editor)
       for (let a = 0; a < 12; a++) corners.push([c.x + Math.cos(a * Math.PI / 6) * pad, c.z + Math.sin(a * Math.PI / 6) * pad]);
