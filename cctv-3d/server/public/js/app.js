@@ -298,25 +298,38 @@ function simpleAssets() {
   if (state.detail !== 'auto') return state.detail === 'simple';
   return state.floorFilter === 'all' && state.assetPoints.reduce((a, p) => a + p.items.length, 0) > SIMPLE_AT;
 }
+// หมุดหนึ่งอันต่อจุด: เสาบาง + หัวกลมสีตามชนิดครุภัณฑ์หลักของจุด (ไม่ใช่ก้อนทึบสีเข้ม)
+// สถานะแสดงเป็นวงที่โคนหมุด: เขียว = มีเครื่องออนไลน์ แดง (กะพริบ) = มีเครื่องดับ ไม่มีวง = ยังไม่ตรวจ
+const PIN_MAIN = ['C', 'NB', 'AIO', 'PL', 'PC', 'PB', 'SW', 'U', 'M', 'ML', 'SC', 'AP'];
 function addAssetPin(g, p, items) {
   const down = items.some((i) => isDown(assetStatus(i)));
   const on = items.some((i) => assetStatus(i) === 'ONLINE');
-  const color = down ? 0xef4444 : on ? 0x22c55e : (isLight() ? 0x475569 : 0xe2e8f0);
-  const r = Math.min(0.95, 0.35 + Math.sqrt(items.length) * 0.1);
+  const types = items.map((i) => i.typeCode);
+  const main = PIN_MAIN.find((t) => types.includes(t)) || types[0];
+  const color = typeColor(main);
+  const r = Math.min(0.32, 0.16 + Math.sqrt(items.length) * 0.04);
+  const h = 1.1;
   const c = toScene(p.floor, p.x, p.y, 0.05);
-  const disc = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 0.25, 24),
-    new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.25, roughness: 0.6 }));
-  disc.position.set(c.x, c.y + 0.12, c.z);
-  disc.userData = { kind: 'point', id: p.key };
-  g.add(disc);
-  pickables.push(disc);
-  pointObjs[p.key] = disc;
-  if (down) {
-    const halo = new THREE.Mesh(new THREE.RingGeometry(r + 0.25, r + 0.45, 28), new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.8, side: THREE.DoubleSide }));
-    halo.rotation.x = -Math.PI / 2;
-    halo.position.set(c.x, c.y + 0.03, c.z);
-    g.add(halo);
-    beaconObjs.push(halo);
+  const pin = new THREE.Group();
+  const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, h, 8), new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.5 }));
+  stick.position.y = h / 2;
+  const head = new THREE.Mesh(new THREE.SphereGeometry(r, 20, 14),
+    new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.35, roughness: 0.4 }));
+  head.position.y = h + r * 0.8;
+  pin.add(stick, head);
+  pin.position.set(c.x, c.y, c.z);
+  pin.userData = { kind: 'point', id: p.key };
+  stick.userData = head.userData = pin.userData;
+  g.add(pin);
+  pickables.push(head, stick);
+  pointObjs[p.key] = pin;
+  if (down || on) {
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.22, 0.36, 28),
+      new THREE.MeshBasicMaterial({ color: down ? 0xef4444 : 0x22c55e, transparent: true, opacity: 0.9, side: THREE.DoubleSide }));
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.set(c.x, c.y + 0.03, c.z);
+    g.add(ring);
+    if (down) beaconObjs.push(ring);
   }
 }
 function addAssetPoint(p) {
@@ -638,7 +651,7 @@ function renderAssetLegend() {
   for (const p of state.assetPoints) for (const i of p.items) counts[i.typeCode] = (counts[i.typeCode] || 0) + 1;
   const types = Object.entries(counts).sort((a, b) => b[1] - a[1]);
   box.hidden = !types.length || !state.showAssets;
-  const pinNote = simpleAssets() ? `<div class="legend-note"><b>จุดละหนึ่งหมุด</b> <i style="background:#22c55e"></i>มีเครื่องออนไลน์ <i style="background:#ef4444"></i>มีเครื่องดับ <i style="background:${isLight() ? '#475569' : '#e2e8f0'}"></i>ยังไม่ตรวจ<br>เลือกชั้น (F1, F2 …) หรือคลิกหมุดเพื่อดูทุกชิ้น</div>` : '';
+  const pinNote = simpleAssets() ? `<div class="legend-note"><b>จุดละหนึ่งหมุด</b> สีหัวหมุด = ชนิดครุภัณฑ์หลักของจุด · วงที่โคน <i style="background:#22c55e"></i>มีเครื่องออนไลน์ <i style="background:#ef4444"></i>มีเครื่องดับ (ไม่มีวง = ยังไม่ตรวจ)<br>เลือกชั้น (F1, F2 …) หรือคลิกหมุดเพื่อดูทุกชิ้น</div>` : '';
   const zoneNote = state.showZones && zones.size ? `<div class="legend-note"><b>พื้นที่สี = โซน</b> <i style="background:#ef4444"></i>มีเครื่องดับ <i style="background:#22c55e"></i>ออนไลน์<br>สีอ่อนอื่น = ยังไม่ตรวจ · ชี้เพื่อไฮไลต์ คลิกเพื่อดูสรุปโซน</div>` : '';
   box.innerHTML = zoneNote + pinNote + types.map(([t, n]) => `<button type="button" data-type="${esc(t)}" class="${state.hiddenTypes.has(t) ? 'off' : ''}" title="คลิกเพื่อซ่อน/แสดง">
     <i style="background:${typeColorCss(t)}"></i>${esc(TYPE_LABEL[t] || t)} <b>${n}</b></button>`).join('');
