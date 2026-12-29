@@ -23,6 +23,9 @@
 //   node src/cli.js import-software <ไฟล์ .xlsx ในถัง>
 //       นำเข้าทะเบียนซอฟต์แวร์ / License (เหมือนปุ่ม IMPORT EXCEL ในหน้าซอฟต์แวร์) จับคู่เครื่องด้วย Sticker แล้วลบไฟล์ออกจากถัง
 //
+//   node src/cli.js retire-tags <ไฟล์ .json ในถัง>
+//       เลิกใช้ครุภัณฑ์ตามรายการ {"tags": [...], "reason": "..."}: เอาออกจากผัง และเปลี่ยนสถานะเป็น RETIRED (ไม่ลบถาวร)
+//
 //   node src/cli.js software-rematch
 //       จับคู่ซอฟต์แวร์ที่ยังไม่ผูกเครื่องอีกครั้ง (หลังนำเข้าผังอาคารเพิ่ม)
 //
@@ -184,6 +187,35 @@ async function importOne({ call }, prefix, { site, provName, name, floors, width
   }
 }
 
+/** เลิกใช้ครุภัณฑ์ตามรายการ (เช่น เครื่องที่ไม่อยู่ในผังชุดใหม่): เอาออกจากผัง แล้วเปลี่ยน Lifecycle เป็น RETIRED พร้อมเหตุผล
+ *  ไฟล์ในถัง: {"tags": ["C.6302-0001", ...], "reason": "..."} · ระบบไม่ลบครุภัณฑ์ถาวร (เก็บประวัติและ Audit) */
+async function retireTags(key) {
+  if (!key) throw new Error('ระบุไฟล์ในถัง เช่น imports/retire.json');
+  const x = await store.get(key);
+  const { tags, reason } = JSON.parse((await readAll(x.stream)).toString('utf8'));
+  if (!Array.isArray(tags) || !tags.length || !reason) throw new Error('ไฟล์ต้องมี tags (รายการ) และ reason');
+  const sess = await session();
+  let done = 0, skipped = 0;
+  try {
+    for (const tag of tags) {
+      const hit = (await sess.call('GET', `/api/v1/equipment?q=${encodeURIComponent(tag)}&limit=20`)).data.find((e) => e.assetTag === tag);
+      if (!hit) { console.log(`ข้าม ${tag}: ไม่พบในระบบ`); skipped++; continue; }
+      try {
+        if (hit.posFloor != null) {
+          const d = (await sess.call('GET', `/api/v1/equipment/${hit.equipmentId}`)).data;
+          await sess.call('PATCH', `/api/v1/equipment/${hit.equipmentId}`, { posFloor: '', posX: '', posY: '', version: d.version });
+        }
+        if (hit.lifecycleStatus !== 'RETIRED') await sess.call('POST', `/api/v1/equipment/${hit.equipmentId}/lifecycle-transitions`, { targetStatus: 'RETIRED', reason });
+        console.log(`เลิกใช้ ${tag} (เดิม ${hit.lifecycleStatus})`);
+        done++;
+      } catch (e) { console.log(`ข้าม ${tag}: ${e.message.slice(0, 300)}`); skipped++; }
+    }
+    await store.del(key).catch(() => {});
+  } finally { sess.close(); }
+  console.log(`เลิกใช้ ${done} รายการ · ข้าม ${skipped}`);
+  if (skipped) process.exitCode = 1;
+}
+
 async function importSoftware(key) {
   if (!key) throw new Error('ระบุไฟล์ในถัง เช่น imports/software.xlsx');
   const sess = await session();
@@ -209,6 +241,7 @@ try {
   else if (cmd === 'disable-user') await disableUser(rest[0]);
   else if (cmd === 'reset-mfa') await resetMfa(rest[0]);
   else if (cmd === 'import-software') await importSoftware(rest[0]);
+  else if (cmd === 'retire-tags') await retireTags(rest[0]);
   else if (cmd === 'software-link') {
     const pairs = rest.filter((x, i) => x.includes('=') && rest[i - 1] !== '--note');
     if (!pairs.length) throw new Error('ระบุ <Sticker>=<เลขครุภัณฑ์>');
@@ -229,7 +262,7 @@ try {
     const sess = await session();
     try { const r = (await sess.call('POST', '/api/v1/software/rematch', {})).data; console.log(`จับคู่ซอฟต์แวร์กับเครื่องใหม่: ตรวจ ${r.checked} รายการ ผูกเพิ่ม ${r.linked}`); } finally { sess.close(); }
   }
-  else die('คำสั่งที่มี: create-admin, disable-user, reset-mfa, import-plan, import-batch, import-software, software-rematch, software-link');
+  else die('คำสั่งที่มี: create-admin, disable-user, reset-mfa, import-plan, import-batch, import-software, retire-tags, software-rematch, software-link');
 } catch (e) {
   die(e.message);
 } finally {
