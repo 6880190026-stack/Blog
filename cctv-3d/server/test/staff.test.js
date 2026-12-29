@@ -164,6 +164,48 @@ if (!process.env.TEST_DATABASE_URL) {
     assert.deepEqual([st.enabled, st.accessCode], [true, true]);
   });
 
+  test('ลงทะเบียนด้วยตนเอง: รอ Central Admin อนุมัติก่อนเข้าใช้ · อนุมัติแล้วได้รหัสเข้าใช้ · ไม่อนุมัติต้องมีเหตุผล', async () => {
+    const st = (await other.call('GET', `${P}/status`)).body.data;
+    assert.equal(st.registration, true);
+    const bkk = st.provinces.find((p) => p.name === 'กรุงเทพมหานคร').id;
+    const reg = { employeeCode: 'E900', fullName: 'นายทดสอบ ลงทะเบียน', phone: '089-999-9999', unit: 'ส่วนบริหารทั่วไป', position: 'นักวิชาการ', provinceId: bkk, consent: true };
+    assert.equal((await other.call('POST', `${P}/register`, { ...reg, consent: false, phone: '12' })).status, 422);
+    let r = await other.call('POST', `${P}/register`, reg);
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    // รหัสที่มีอยู่แล้ว: ตอบเหมือนกัน ไม่เปลี่ยนข้อมูลเดิม
+    const before = (await pool.query("SELECT full_name, phone, active FROM staff_directory WHERE employee_code='E001'")).rows[0];
+    const dup = await other.call('POST', `${P}/register`, { ...reg, employeeCode: 'E001', fullName: 'คนอื่น แอบอ้าง', phone: '0811111111' });
+    assert.equal(dup.status, 201);
+    assert.equal(dup.body.data.message, r.body.data.message);
+    assert.deepEqual((await pool.query("SELECT full_name, phone, active FROM staff_directory WHERE employee_code='E001'")).rows[0], before);
+    // รออนุมัติ: เข้าใช้ไม่ได้ เปิดใช้งานตรงๆ ไม่ได้
+    const c1 = client();
+    assert.equal((await c1.call('POST', `${P}/verify`, { employeeCode: 'E900', otp: 'ABCD-EFGH' })).body.error.code, 'REGISTRATION_PENDING');
+    const list = await admin.call('GET', `${V}/staff?reg=PENDING`);
+    assert.ok(list.body.meta.pending >= 1);
+    const e900 = list.body.data.find((x) => x.employeeCode === 'E900');
+    assert.equal(e900.regSource, 'SELF');
+    assert.equal(e900.position, 'นักวิชาการ');
+    assert.equal((await admin.call('PATCH', `${V}/staff/${e900.staffId}`, { active: true })).status, 409);
+    assert.equal((await op.call('POST', `${V}/staff/${e900.staffId}/approve`, {})).status, 403);
+    r = await admin.call('POST', `${V}/staff/${e900.staffId}/approve`, {});
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.match(r.body.data.accessCode, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+    assert.equal((await admin.call('POST', `${V}/staff/${e900.staffId}/approve`, {})).status, 409);
+    assert.equal((await c1.call('POST', `${P}/verify`, { employeeCode: 'E900', otp: r.body.data.accessCode })).status, 200);
+    assert.equal((await c1.call('GET', `${P}/me`)).status, 200);
+    // ไม่อนุมัติ → ส่งคำขอใหม่ได้
+    await other.call('POST', `${P}/register`, { ...reg, employeeCode: 'E901', fullName: 'นางทดสอบ ปฏิเสธ' });
+    const e901 = (await admin.call('GET', `${V}/staff?reg=PENDING`)).body.data.find((x) => x.employeeCode === 'E901').staffId;
+    assert.equal((await admin.call('POST', `${V}/staff/${e901}/reject`, {})).status, 422);
+    assert.equal((await admin.call('POST', `${V}/staff/${e901}/reject`, { note: 'ไม่พบชื่อในทะเบียนบุคลากร' })).status, 200);
+    assert.equal((await pool.query("SELECT reg_status FROM staff_directory WHERE employee_code='E901'")).rows[0].reg_status, 'REJECTED');
+    await other.call('POST', `${P}/register`, { ...reg, employeeCode: 'E901', fullName: 'นางทดสอบ ปฏิเสธ' });
+    assert.equal((await pool.query("SELECT reg_status FROM staff_directory WHERE employee_code='E901'")).rows[0].reg_status, 'PENDING');
+    const a = (await pool.query("SELECT action FROM audit_log WHERE entity_name IN ('StaffRegistration','StaffPortal')")).rows.map((x) => x.action);
+    assert.ok(['REGISTER', 'APPROVE', 'REJECT'].every((x) => a.includes(x)));
+  });
+
   test('ออกจากระบบ / ปิดบัญชีเจ้าหน้าที่ = session หมดทันที · จำกัดการขอ OTP', async () => {
     await staff.call('POST', `${P}/logout`, {});
     assert.equal((await staff.call('GET', `${P}/me`)).status, 401);

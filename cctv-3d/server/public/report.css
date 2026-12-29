@@ -58,3 +58,6 @@ ol.sflow.mini li::after { display: none; }
 ol.sflow.mini li:not(:last-child)::before { content: '›'; order: 3; color: var(--muted); }
 ol.sflow.mini .dot { width: 22px; height: 22px; font-size: 12px; border-width: 1.5px; }
 details.card summary { cursor: pointer; font-weight: 600; }
+.reg-cta { display: grid; gap: 8px; margin-top: 12px; }
+label.chk { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; }
+label.chk input { width: auto; margin-top: 4px; }

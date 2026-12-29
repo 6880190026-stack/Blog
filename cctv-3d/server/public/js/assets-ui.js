@@ -1625,7 +1625,8 @@ async function ticketList(h) {
   setNav('tk');
   const qs = parseHashQuery(h);
   const status = qs.get('status') || 'OPEN', term = qs.get('q') || '', mine = qs.get('mine') === '1';
-  const [meta, stats, list] = await Promise.all([tkMeta(), api('/tickets/stats'), api(`/tickets?${new URLSearchParams({ status, q: term, ...(mine ? { mine: '1' } : {}) })}`)]);
+  const [meta, stats, list, regPending] = await Promise.all([tkMeta(), api('/tickets/stats'), api(`/tickets?${new URLSearchParams({ status, q: term, ...(mine ? { mine: '1' } : {}) })}`),
+    isCentral() ? api('/staff?reg=PENDING&q=').then((x) => x.meta.pending).catch(() => 0) : 0]);
   const st = stats.data.byStatus;
   const chip = (k, label, n) => `<a class="btnlink ${status === k ? 'tabon' : ''}" href="#/tickets?status=${k}${mine ? '&mine=1' : ''}">${label} <b>${n}</b></a>`;
   main(`<div class="page-h"><h1>แจ้งปัญหาเครื่อง</h1></div>
@@ -1636,6 +1637,7 @@ async function ticketList(h) {
       ${meta.canHandle ? `<label><input type="checkbox" id="tkMine" ${mine ? 'checked' : ''}> เฉพาะงานของฉัน</label>` : ''}<button type="submit">ค้นหา</button></form>
     ${isCentral() && 'Notification' in window && Notification.permission === 'default' ? '<div class="alert">รับแจ้งเตือนบนเดสก์ท็อปเมื่อมีใบแจ้งใหม่ แม้เปิดหน้าอื่นอยู่ <button type="button" id="tkNotif">เปิดการแจ้งเตือน</button></div>' : ''}
     ${stats.data.urgentOpen ? `<div class="alert bad">มีเรื่องเร่งด่วน/วิกฤตค้างอยู่ ${stats.data.urgentOpen} เรื่อง</div>` : ''}
+    ${regPending ? `<div class="alert">มีคำขอลงทะเบียนเจ้าหน้าที่แจ้งซ่อมรออนุมัติ ${regPending} คน · <a href="#/tickets/staff">ตรวจและอนุมัติ ›</a></div>` : ''}
     ${list.data.length ? `<div class="tblwrap"><table class="grid"><thead><tr><th>เลขที่</th><th>สถานะ</th><th>ความเร่งด่วน</th><th>เครื่อง</th><th>อาการ</th><th>ผู้แจ้ง</th><th>ช่องทาง</th><th>ผู้รับผิดชอบ</th><th>เวลาแจ้ง</th></tr></thead><tbody>
       ${list.data.map((t) => `<tr class="click" data-href="#/tickets/${t.ticketId}"><td><a href="#/tickets/${t.ticketId}">${esc(t.ticketNo)}</a></td><td>${tkBadge(t)}</td><td>${tkPri(t)}</td>
         <td>${t.equipment ? `${esc(t.equipment.assetTag)}<div class="note">${esc(t.equipment.equipmentName || '')}${t.equipment.locationName ? ` · ${esc(t.equipment.locationName)}` : ''}</div>` : `<span class="note">${esc(t.assetTagText || 'ไม่ระบุเครื่อง')}</span>`}</td>
@@ -1999,13 +2001,21 @@ async function staffPortalAdmin(h) {
   setNav('tk');
   if (!isCentral()) { main('<div class="alert bad">เฉพาะ Central Admin</div>'); return; }
   const term = parseHashQuery(h).get('q') || '';
-  const r = await api(`/staff?${new URLSearchParams({ q: term })}`);
+  const [r, pend] = await Promise.all([api(`/staff?${new URLSearchParams({ q: term })}`), api('/staff?reg=PENDING')]);
+  const REG = { PENDING: ['op-WARNING', 'รออนุมัติ'], REJECTED: ['op-OFFLINE', 'ไม่อนุมัติ'] };
   const portal = `${location.origin}${location.pathname.replace(/[^/]*$/, '')}me.html`;
   main(`<div class="page-h"><h1>แจ้งปัญหาเครื่อง</h1></div>${tkTabs('staff')}
     <div class="cmp-card ${r.meta.smsEnabled ? 'ok' : 'warn'}"><b>พอร์ทัลผู้ใช้เครื่อง:</b> <a href="${esc(portal)}" target="_blank" rel="noopener">${esc(portal)}</a>
       <div class="note">เจ้าหน้าที่เข้าด้วยรหัสพนักงาน + OTP ทาง SMS หรือรหัสเข้าใช้ที่ Central Admin ออกให้ แล้วเห็นเครื่องและ License ที่ลงทะเบียนในชื่อตัวเอง แจ้งปัญหาและติดตามเรื่องได้
         ${r.meta.smsEnabled ? '' : '<br><b>ยังไม่ได้ตั้งค่าบริการ SMS</b> เจ้าหน้าที่เข้าได้ด้วยรหัสเข้าใช้เท่านั้น กดปุ่ม "ออกรหัสเข้าใช้" ในตารางด้านล่าง แล้วแจ้งรหัสให้เจ้าหน้าที่ทางโทรศัพท์หรือช่องทางที่ยืนยันตัวตนได้'}</div></div>
     <div id="sfCode"></div>
+    <div class="cmp-card ${pend.data.length ? 'warn' : ''}" style="margin:12px 0"><h3>คำขอลงทะเบียนรออนุมัติ ${pend.data.length ? `<span class="badge op-WARNING">${pend.data.length}</span>` : ''}</h3>
+      <div class="note">เจ้าหน้าที่ลงทะเบียนเองที่หน้า <a href="${esc(portal)}" target="_blank" rel="noopener">พอร์ทัล</a> · ตรวจตัวตน (เช่น โทรกลับเบอร์ที่ให้ไว้ หรือเทียบกับทะเบียนบุคลากร) ก่อนอนุมัติ เพราะเมื่ออนุมัติแล้วผู้ลงทะเบียนจะเห็นเครื่องและ License ที่ลงชื่อนี้</div>
+      ${pend.data.length ? `<div class="tblwrap"><table class="grid"><thead><tr><th>ส่งเมื่อ</th><th>รหัส</th><th>ชื่อ-สกุล</th><th>ตำแหน่ง</th><th>หน่วยงาน</th><th>จังหวัด</th><th>มือถือ</th><th>เครื่องที่จับคู่ได้</th><th></th></tr></thead><tbody>
+        ${pend.data.map((x) => `<tr><td>${fmtDT(x.registeredAt)}</td><td>${esc(x.employeeCode)}</td><td>${esc(x.fullName)}</td><td>${esc(x.position || '–')}</td><td>${esc(x.unit)}</td><td>${esc(x.provinceName || '')}</td>
+          <td class="mono">${esc(x.phone)}</td><td>${x.devices}</td>
+          <td style="white-space:nowrap"><button type="button" class="primary" data-apv="${esc(x.staffId)}" data-name="${esc(x.fullName)}">อนุมัติ + ออกรหัส</button> <button type="button" data-rej="${esc(x.staffId)}" data-name="${esc(x.fullName)}">ไม่อนุมัติ</button></td></tr>`).join('')}</tbody></table></div>`
+        : '<div class="note">ไม่มีคำขอค้าง</div>'}</div>
     <form id="sfImp" class="airow"><b>นำเข้ารายชื่อ</b><input type="file" id="sfFile" accept=".xlsx" required><button type="submit">นำเข้า</button>
       <span class="note">คอลัมน์: รหัสพนักงาน · ชื่อ-สกุล · เบอร์มือถือ · หน่วยงาน · จังหวัด (ปรับปรุงตามรหัสพนักงาน · แถวผิดแถวเดียวไม่บันทึกทั้งไฟล์)</span></form><div id="sfOut"></div>
     <form id="sfF" class="airow"><input id="sfQ" value="${esc(term)}" placeholder="ค้นหารหัส ชื่อ หน่วยงาน" style="flex:1;min-width:220px"><button type="submit">ค้นหา</button></form>
@@ -2014,7 +2024,7 @@ async function staffPortalAdmin(h) {
       ${r.data.map((x) => `<tr><td>${esc(x.employeeCode)}</td><td>${esc(x.fullName)}</td><td class="mono">${esc(x.phone)}</td><td>${esc(x.unit || '')}</td><td>${esc(x.provinceName || '')}</td>
         <td>${x.devices ? x.devices : '<span class="badge op-WARNING">0</span>'}</td><td>${x.lastLoginAt ? fmtDT(x.lastLoginAt) : '–'}</td>
         <td>${x.active ? `<button type="button" data-ac="${esc(x.staffId)}" data-name="${esc(x.fullName)}">${x.accessCodeUntil ? 'ออกใหม่' : 'ออกรหัสเข้าใช้'}</button>${x.accessCodeUntil ? `<div class="note">ค้างอยู่ถึง ${fmtDT(x.accessCodeUntil)}</div>` : ''}` : '–'}</td>
-        <td><button type="button" data-sf="${esc(x.staffId)}" data-on="${x.active ? '0' : '1'}">${x.active ? 'ใช้งาน · ปิด' : 'ปิดอยู่ · เปิด'}</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="note">ยังไม่มีรายชื่อ นำเข้าจากไฟล์ Excel ด้านบน</div>'}`);
+        <td>${REG[x.regStatus] ? `<span class="badge ${REG[x.regStatus][0]}" title="${esc(x.regNote || '')}">${REG[x.regStatus][1]}</span>` : `<button type="button" data-sf="${esc(x.staffId)}" data-on="${x.active ? '0' : '1'}">${x.active ? 'ใช้งาน · ปิด' : 'ปิดอยู่ · เปิด'}</button>`}${x.regSource === 'SELF' ? '<div class="note">ลงทะเบียนเอง</div>' : ''}</td></tr>`).join('')}</tbody></table></div>` : '<div class="note">ยังไม่มีรายชื่อ นำเข้าจากไฟล์ Excel ด้านบน</div>'}`);
   $('sfF').addEventListener('submit', (ev) => { ev.preventDefault(); location.hash = `#/tickets/staff?${new URLSearchParams({ q: $('sfQ').value.trim() })}`; });
   $('sfImp').addEventListener('submit', async (ev) => {
     ev.preventDefault();
@@ -2033,6 +2043,21 @@ async function staffPortalAdmin(h) {
           · แจ้งเฉพาะตัวเจ้าหน้าที่ ห้ามส่งในกลุ่มแชท · การออกรหัสบันทึกใน Audit</div></div>`;
       $('sfCode').scrollIntoView({ block: 'nearest' });
     } catch (e) { flash(e.message, 'bad'); }
+  }));
+  const showCode = (x) => {
+    $('sfCode').innerHTML = `<div class="cmp-card ok"><b>อนุมัติแล้ว · รหัสเข้าใช้ของ ${esc(x.fullName)} (รหัสพนักงาน ${esc(x.employeeCode)})</b>
+      <div class="mono" style="font-size:28px;letter-spacing:4px;margin:6px 0">${esc(x.accessCode)}</div>
+      <div class="note">โทรแจ้งเจ้าหน้าที่ที่เบอร์ <span class="mono">${esc(x.phone)}</span> · แสดงครั้งเดียว · ใช้ได้ครั้งเดียวภายใน ${fmtDT(x.expiresAt)} · ห้ามส่งในกลุ่มแชท</div></div>`;
+    $('sfCode').scrollIntoView({ block: 'nearest' });
+  };
+  document.querySelectorAll('[data-apv]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm(`อนุมัติการลงทะเบียนของ ${b.dataset.name} และออกรหัสเข้าใช้?\nตรวจตัวตนแล้วใช่หรือไม่`)) return;
+    try { const x = (await api(`/staff/${b.dataset.apv}/approve`, { method: 'POST', body: {} })).data; b.closest('tr').remove(); showCode(x); flash('อนุมัติแล้ว'); } catch (e) { flash(e.message, 'bad'); }
+  }));
+  document.querySelectorAll('[data-rej]').forEach((b) => b.addEventListener('click', async () => {
+    const note = prompt(`เหตุผลที่ไม่อนุมัติ ${b.dataset.name}`);
+    if (note === null) return;
+    try { await api(`/staff/${b.dataset.rej}/reject`, { method: 'POST', body: { note } }); flash('บันทึกแล้ว'); route(location.hash, true); } catch (e) { flash(e.message, 'bad'); }
   }));
   document.querySelectorAll('[data-sf]').forEach((b) => b.addEventListener('click', async () => {
     try { await api(`/staff/${b.dataset.sf}`, { method: 'PATCH', body: { active: b.dataset.on === '1' } }); route(location.hash, true); } catch (e) { flash(e.message, 'bad'); }

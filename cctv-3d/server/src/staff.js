@@ -1,7 +1,8 @@
 // พอร์ทัลผู้ใช้เครื่อง (me.html): เจ้าหน้าที่ที่เป็นผู้ถือครองเครื่องในทะเบียน License
 //   เข้าด้วยรหัสพนักงาน + OTP ทาง SMS หรือรหัสเข้าใช้ที่ Central Admin ออกให้ (ไม่มีรหัสผ่าน) · ดูเครื่องและ License ของตัวเอง · แจ้งปัญหาไม่ต้องสแกน · ติดตามเรื่องที่แจ้ง
-// สาธารณะ (/public/staff):  GET status · POST otp · POST verify · GET me · POST tickets · POST logout
-// ผู้ดูแล (/staff, Central Admin): GET รายชื่อ · POST import (Excel) · PATCH :id · POST :id/access-code
+// สาธารณะ (/public/staff):  GET status · POST register · POST otp · POST verify · GET me · POST tickets · POST logout
+// ผู้ดูแล (/staff, Central Admin): GET รายชื่อ · POST import (Excel) · PATCH :id · POST :id/access-code · POST :id/approve · POST :id/reject
+// ลงทะเบียนด้วยตนเอง: เจ้าหน้าที่ส่งคำขอ → Central Admin ตรวจตัวตนแล้วอนุมัติ (พร้อมออกรหัสเข้าใช้) จึงจะเห็นเครื่องและ License ในชื่อตัวเองได้
 // จับคู่เจ้าหน้าที่กับเครื่อง: ชื่อในทะเบียน License ตรงกับชื่อในรายชื่อ (ตัดคำนำหน้า/ช่องว่าง) หรือเบอร์มือถือตรงกัน
 import crypto from 'node:crypto';
 import express from 'express';
@@ -15,6 +16,7 @@ import { TICKET_STATUS, CHANNEL_TH, token, nextNo, limiter, tryTriage, notifyNew
 import { TICKET_CATEGORIES, TICKET_PRIORITY } from './ai.js';
 
 const COOKIE = 'sats_staff';
+const REG_MSG = 'ส่งคำขอลงทะเบียนแล้ว Central Admin จะตรวจสอบข้อมูลและติดต่อกลับพร้อมรหัสเข้าใช้ทางเบอร์มือถือที่ให้ไว้ (ถ้าเคยลงทะเบียนไว้แล้ว เข้าสู่ระบบได้ตามปกติ)';
 const SESSION_HOURS = 8;
 const OTP_MINUTES = 5;
 const ACCESS_HOURS = 24; // อายุรหัสเข้าใช้ที่ Central Admin ออกให้
@@ -75,6 +77,7 @@ async function holdings(staff) {
 export function createPublicStaffRouter({ ok, ApiError, audit }) {
   const r = express.Router();
   const ipOtp = limiter(5, 15 * 60000), staffOtp = limiter(3, 15 * 60000), ipVerify = limiter(20, 15 * 60000), staffTicket = limiter(10, 60 * 60000);
+  const ipReg = limiter(5, 60 * 60000); // ลงทะเบียนได้ 5 ครั้งต่อชั่วโมงต่อ IP
   r.use((req, res, next) => { req.requestId = crypto.randomUUID(); res.set('Cache-Control', 'no-store'); next(); });
 
   const auth = async (req, _res, next) => {
@@ -92,7 +95,40 @@ export function createPublicStaffRouter({ ok, ApiError, audit }) {
   const staffReq = (req) => ({ ...req, ip: req.ip, requestId: req.requestId, user: { id: null, username: req.staff ? `staff:${req.staff.employee_code}` : 'staff' } });
 
   // เปิดเสมอ: ถ้ายังไม่มี SMS ใช้รหัสเข้าใช้ที่ Central Admin ออกให้
-  r.get('/status', (req, res) => ok(req, res, { enabled: true, sms: !!smsProvider(), accessCode: true }));
+  r.get('/status', async (req, res) => ok(req, res, { enabled: true, sms: !!smsProvider(), accessCode: true, registration: true,
+    provinces: (await q('SELECT id, name FROM provinces ORDER BY sort_order, name')).rows }));
+
+  /** ลงทะเบียนด้วยตนเอง: บันทึกเป็นคำขอรออนุมัติ · ตอบข้อความเดียวกันทุกกรณี (ไม่บอกว่ารหัสนี้มีในระบบหรือไม่) */
+  r.post('/register', async (req, res) => {
+    const b = req.body || {};
+    if (s(b.website)) return ok(req, res, { submitted: true, message: REG_MSG }, 201); // กับดักบอท
+    const code = s(b.employeeCode), name = s(b.fullName).replace(/\s+/g, ' '), phone = normPhone(b.phone), unit = s(b.unit), position = s(b.position);
+    const errors = [];
+    if (!CODE_RE.test(code)) errors.push('รหัสพนักงาน 2–30 ตัว (ตัวอักษร ตัวเลข . _ - /)');
+    if (name.length < 4 || name.length > 200 || !/\s/.test(name)) errors.push('กรอกชื่อและนามสกุล');
+    if (!phone) errors.push('เบอร์มือถือ 10 หลัก เช่น 0812345678');
+    if (unit.length < 2 || unit.length > 200) errors.push('กรอกหน่วยงาน/สังกัด');
+    if (position.length > 150) errors.push('ตำแหน่งยาวเกิน 150 ตัวอักษร');
+    const prov = Number.isInteger(Number(b.provinceId)) ? (await q('SELECT id FROM provinces WHERE id=$1', [Number(b.provinceId)])).rows[0] : null;
+    if (!prov) errors.push('เลือกจังหวัด');
+    if (b.consent !== true) errors.push('ยืนยันว่าข้อมูลเป็นความจริงและยินยอมให้ใช้ติดต่อเรื่องแจ้งซ่อม');
+    if (errors.length) throw new ApiError(422, 'VALIDATION_ERROR', errors.join(' · '), errors.map((m) => ({ message: m })));
+    if (!ipReg(req.ip)) throw new ApiError(429, 'RATE_LIMIT', 'ส่งคำขอถี่เกินไป กรุณาลองใหม่ภายหลัง');
+    await tx(async (c) => {
+      const cur = (await c.query('SELECT staff_id, reg_status FROM staff_directory WHERE lower(employee_code)=lower($1) FOR UPDATE', [code])).rows[0];
+      let id = cur?.staff_id;
+      if (!cur) {
+        id = (await c.query(`INSERT INTO staff_directory (employee_code, full_name, phone, unit, province_id, active, reg_status, reg_source, reg_position, registered_at)
+          VALUES ($1,$2,$3,$4,$5,false,'PENDING','SELF',$6,now()) RETURNING staff_id`, [code, name.slice(0, 200), phone, unit.slice(0, 200), prov.id, position])).rows[0].staff_id;
+      } else if (cur.reg_status === 'REJECTED') {
+        // เคยไม่อนุมัติ: ส่งคำขอใหม่ได้
+        await c.query(`UPDATE staff_directory SET full_name=$2, phone=$3, unit=$4, province_id=$5, reg_position=$6, reg_status='PENDING', reg_note='', active=false,
+          registered_at=now(), updated_at=now() WHERE staff_id=$1`, [id, name.slice(0, 200), phone, unit.slice(0, 200), prov.id, position]);
+      } else return; // มีอยู่แล้ว (อนุมัติแล้ว/รออนุมัติ): ไม่เปลี่ยนข้อมูล
+      await audit(c, { ...req, ip: req.ip, requestId: req.requestId, user: { id: null, username: `staff:${code}` } }, { action: 'REGISTER', entity: 'StaffPortal', recordId: id, target: code, detail: { provinceId: prov.id } });
+    });
+    ok(req, res, { submitted: true, message: REG_MSG }, 201);
+  });
 
   r.post('/otp', async (req, res) => {
     if (!smsProvider()) throw new ApiError(503, 'SMS_NOT_CONFIGURED', 'ยังไม่เปิดใช้การเข้าระบบด้วย OTP ติดต่อผู้ดูแลระบบ');
@@ -113,6 +149,8 @@ export function createPublicStaffRouter({ ok, ApiError, audit }) {
   });
 
   r.post('/verify', async (req, res) => {
+    const pend = (await q('SELECT reg_status FROM staff_directory WHERE lower(employee_code)=lower($1)', [s(req.body?.employeeCode)])).rows[0];
+    if (pend?.reg_status === 'PENDING') throw new ApiError(403, 'REGISTRATION_PENDING', 'คำขอลงทะเบียนของคุณรอ Central Admin อนุมัติ เมื่ออนุมัติแล้วจะได้รับรหัสเข้าใช้');
     if (!ipVerify(req.ip)) throw new ApiError(429, 'RATE_LIMIT', 'ลองรหัสถี่เกินไป กรุณารอ 15 นาที');
     const code = s(req.body?.employeeCode), raw = s(req.body?.otp);
     // OTP ทาง SMS = ตัวเลข 6 หลัก · รหัสจาก Central Admin = ตัวอักษร/ตัวเลข 8 ตัว
@@ -223,16 +261,55 @@ export function createStaffAdminRouter({ ok, ApiError, audit }) {
   r.get('/', async (req, res) => {
     const term = s(req.query.q).slice(0, 80);
     const params = [];
-    let where = 'true';
-    if (term) { params.push(`%${term}%`); where = '(d.employee_code ILIKE $1 OR d.full_name ILIKE $1 OR d.unit ILIKE $1)'; }
+    const conds = [];
+    if (term) { params.push(`%${term}%`); conds.push(`(d.employee_code ILIKE $${params.length} OR d.full_name ILIKE $${params.length} OR d.unit ILIKE $${params.length})`); }
+    const rs = s(req.query.reg).toUpperCase();
+    if (['PENDING', 'APPROVED', 'REJECTED'].includes(rs)) { params.push(rs); conds.push(`d.reg_status=$${params.length}`); }
+    const where = conds.join(' AND ') || 'true';
     const rows = (await q(`SELECT d.*, p.name AS province_name,
         (SELECT count(DISTINCT sl.equipment_id) FROM software_licenses sl WHERE sl.status <> 'REMOVED' AND sl.equipment_id IS NOT NULL AND (
           (sl.user_name <> '' AND sats_norm_name(sl.user_name)=sats_norm_name(d.full_name))
           OR regexp_replace(sl.phone, '\\D', '', 'g') = d.phone))::int AS devices,
         (SELECT max(o.expires_at) FROM staff_otps o WHERE o.staff_id=d.staff_id AND o.kind='ADMIN' AND NOT o.used AND o.expires_at > now()) AS code_until
-      FROM staff_directory d LEFT JOIN provinces p ON p.id=d.province_id WHERE ${where} ORDER BY d.full_name LIMIT 500`, params)).rows;
+      FROM staff_directory d LEFT JOIN provinces p ON p.id=d.province_id WHERE ${where}
+      ORDER BY (d.reg_status='PENDING') DESC, CASE WHEN d.reg_status='PENDING' THEN d.registered_at END, d.full_name LIMIT 500`, params)).rows;
+    const pending = (await q("SELECT count(*)::int n FROM staff_directory WHERE reg_status='PENDING'")).rows[0].n;
     ok(req, res, rows.map((d) => ({ staffId: d.staff_id, employeeCode: d.employee_code, fullName: d.full_name, phone: d.phone, unit: d.unit,
-      provinceName: d.province_name, active: d.active, lastLoginAt: d.last_login_at, devices: d.devices, accessCodeUntil: d.code_until })), 200, { smsEnabled: !!smsProvider(), count: rows.length });
+      provinceName: d.province_name, active: d.active, lastLoginAt: d.last_login_at, devices: d.devices, accessCodeUntil: d.code_until,
+      regStatus: d.reg_status, regSource: d.reg_source, position: d.reg_position, regNote: d.reg_note, registeredAt: d.registered_at, reviewedBy: d.reviewed_by, reviewedAt: d.reviewed_at })),
+    200, { smsEnabled: !!smsProvider(), count: rows.length, pending });
+  });
+
+  /** อนุมัติคำขอลงทะเบียน: เปิดใช้บัญชี และออกรหัสเข้าใช้ให้ทันที (แจ้งเจ้าหน้าที่ทางโทรศัพท์) */
+  r.post('/:id/approve', async (req, res) => {
+    if (!UUID_RE.test(String(req.params.id))) throw new ApiError(404, 'NOT_FOUND', 'ไม่พบคำขอ');
+    const out = await tx(async (c) => {
+      const st = (await c.query('SELECT * FROM staff_directory WHERE staff_id=$1 FOR UPDATE', [req.params.id])).rows[0];
+      if (!st) throw new ApiError(404, 'NOT_FOUND', 'ไม่พบคำขอ');
+      if (st.reg_status !== 'PENDING') throw new ApiError(409, 'NOT_PENDING', 'คำขอนี้ไม่ได้รออนุมัติ');
+      await c.query(`UPDATE staff_directory SET reg_status='APPROVED', active=true, reviewed_by=$2, reviewed_at=now(), updated_at=now() WHERE staff_id=$1`, [st.staff_id, req.user.username]);
+      await audit(c, req, { action: 'APPROVE', entity: 'StaffRegistration', recordId: st.staff_id, target: st.employee_code });
+      let code = null, until = null;
+      if (req.body?.issueCode !== false) {
+        code = accessCode();
+        until = (await c.query(`INSERT INTO staff_otps (staff_id, code_hash, expires_at, kind, issued_by) VALUES ($1,$2, now() + interval '${ACCESS_HOURS} hours','ADMIN',$3) RETURNING expires_at`,
+          [st.staff_id, sha(`${st.staff_id}:${code}`), req.user.username])).rows[0].expires_at;
+        await audit(c, req, { action: 'ISSUE_ACCESS_CODE', entity: 'StaffPortal', recordId: st.staff_id, target: st.employee_code, detail: { hours: ACCESS_HOURS } });
+      }
+      return { employeeCode: st.employee_code, fullName: st.full_name, phone: st.phone, accessCode: code && `${code.slice(0, 4)}-${code.slice(4)}`, expiresAt: until };
+    });
+    ok(req, res, out);
+  });
+
+  r.post('/:id/reject', async (req, res) => {
+    if (!UUID_RE.test(String(req.params.id))) throw new ApiError(404, 'NOT_FOUND', 'ไม่พบคำขอ');
+    const note = s(req.body?.note).slice(0, 500);
+    if (note.length < 3) throw new ApiError(422, 'VALIDATION_ERROR', 'ระบุเหตุผลที่ไม่อนุมัติ');
+    const st = (await q("UPDATE staff_directory SET reg_status='REJECTED', active=false, reg_note=$2, reviewed_by=$3, reviewed_at=now(), updated_at=now() WHERE staff_id=$1 AND reg_status='PENDING' RETURNING employee_code", [req.params.id, note, req.user.username])).rows[0];
+    if (!st) throw new ApiError(409, 'NOT_PENDING', 'คำขอนี้ไม่ได้รออนุมัติ');
+    await q('DELETE FROM staff_sessions WHERE staff_id=$1', [req.params.id]);
+    await audit({ query: q }, req, { action: 'REJECT', entity: 'StaffRegistration', recordId: req.params.id, target: st.employee_code, detail: { note } });
+    ok(req, res, { rejected: true });
   });
 
   /** นำเข้า Excel: รหัสพนักงาน · ชื่อ-สกุล · เบอร์มือถือ · หน่วยงาน · จังหวัด (ปรับปรุงตามรหัสพนักงาน) */
@@ -298,7 +375,11 @@ export function createStaffAdminRouter({ ok, ApiError, audit }) {
   r.patch('/:id', async (req, res) => {
     if (!UUID_RE.test(String(req.params.id))) throw new ApiError(404, 'NOT_FOUND', 'ไม่พบเจ้าหน้าที่');
     const b = req.body || {}, sets = [], vals = [req.params.id];
-    if (typeof b.active === 'boolean') { vals.push(b.active); sets.push(`active=$${vals.length}`); }
+    if (typeof b.active === 'boolean') {
+      const rs = (await q('SELECT reg_status FROM staff_directory WHERE staff_id=$1', [req.params.id])).rows[0]?.reg_status;
+      if (b.active && rs && rs !== 'APPROVED') throw new ApiError(409, 'NOT_APPROVED', 'คำขอลงทะเบียนนี้ยังไม่ได้อนุมัติ ใช้ปุ่มอนุมัติ');
+      vals.push(b.active); sets.push(`active=$${vals.length}`);
+    }
     if (b.phone !== undefined) { const p = normPhone(b.phone); if (!p) throw new ApiError(422, 'VALIDATION_ERROR', 'เบอร์มือถือไม่ถูกต้อง'); vals.push(p); sets.push(`phone=$${vals.length}`); }
     if (!sets.length) throw new ApiError(400, 'NO_CHANGE', 'ไม่มีอะไรเปลี่ยน');
     const before = (await q('SELECT active, phone, employee_code FROM staff_directory WHERE staff_id=$1', [req.params.id])).rows[0];

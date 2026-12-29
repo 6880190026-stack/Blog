@@ -18,12 +18,15 @@ async function loginPage(msg = '') {
   try { st = await call('/status'); } catch { st = { enabled: false }; }
   if (!st.enabled) { app.innerHTML = '<section class="card warnbox"><h2>ยังไม่เปิดใช้งาน</h2><p>ระบบเข้าใช้ยังไม่เปิด ติดต่อผู้ดูแลระบบ หรือสแกน QR ที่เครื่องเพื่อแจ้งปัญหา</p></section>'; return; }
   // ยังไม่มีบริการ SMS: เข้าด้วยรหัสพนักงาน + รหัสเข้าใช้ที่ Central Admin ออกให้
+  loginPage.st = st;
   if (!st.sms) { codePage('', 'admin', msg); return; }
   app.innerHTML = `<form id="f1" class="card" style="display:grid;gap:12px"><h2>เข้าสู่ระบบ</h2>
       ${msg ? `<div class="muted">${esc(msg)}</div>` : ''}
       <label>รหัสพนักงาน<input id="code" autocomplete="username" maxlength="30" required></label>
       <div id="err" class="err" role="alert"></div><button type="submit" class="primary">ขอรหัส OTP ทาง SMS</button>
-      ${st.accessCode ? '<button type="button" id="useAdmin">มีรหัสเข้าใช้จาก Central Admin</button>' : ''}</form>`;
+      ${st.accessCode ? '<button type="button" id="useAdmin">มีรหัสเข้าใช้จาก Central Admin</button>' : ''}</form>
+    ${regCta(st)}`;
+  document.getElementById('goReg')?.addEventListener('click', () => registerPage(st));
   const code = document.getElementById('code');
   code.focus();
   document.getElementById('useAdmin')?.addEventListener('click', () => codePage(code.value.trim(), 'admin', '', true));
@@ -44,7 +47,9 @@ function codePage(empCode, mode, message = '', canBack = false) {
       ${sms ? '<label>รหัส 6 หลัก<input id="otp" class="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="\\d{6}" required></label>'
         : '<label>รหัสเข้าใช้ (8 ตัว)<input id="otp" class="otp" autocapitalize="characters" autocomplete="one-time-code" maxlength="9" placeholder="XXXX-XXXX" required></label>'}
       <div id="err" class="err" role="alert"></div><button type="submit" class="primary">เข้าสู่ระบบ</button>
-      ${canBack ? `<button type="button" id="back">${sms ? 'เปลี่ยนรหัสพนักงาน / ขอ OTP ใหม่' : 'กลับไปขอ OTP ทาง SMS'}</button>` : ''}</form>`;
+      ${canBack ? `<button type="button" id="back">${sms ? 'เปลี่ยนรหัสพนักงาน / ขอ OTP ใหม่' : 'กลับไปขอ OTP ทาง SMS'}</button>` : ''}</form>
+    ${sms ? '' : regCta(loginPage.st)}`;
+  document.getElementById('goReg')?.addEventListener('click', () => registerPage(loginPage.st));
   const code = document.getElementById('code'), otp = document.getElementById('otp');
   (empCode ? otp : code).focus();
   document.getElementById('back')?.addEventListener('click', () => loginPage());
@@ -53,6 +58,40 @@ function codePage(empCode, mode, message = '', canBack = false) {
     const btn = ev.submitter; btn.disabled = true;
     try { await call('/verify', { employeeCode: code.value.trim(), otp: otp.value.trim() }); home('devices'); }
     catch (e) { document.getElementById('err').textContent = e.message; btn.disabled = false; otp.select(); }
+  });
+}
+
+const regCta = (st) => (st?.registration ? `<section class="card reg-cta"><b>ยังไม่มีบัญชี?</b><div class="muted">เจ้าหน้าที่กรมธนารักษ์ลงทะเบียนเพื่อแจ้งซ่อมและติดตามเรื่องได้ Central Admin จะตรวจสอบและส่งรหัสเข้าใช้ให้</div>
+  <button type="button" id="goReg">ลงทะเบียนผู้ใช้งาน</button></section>` : '');
+/** ลงทะเบียนเจ้าหน้าที่แจ้งซ่อม: 3 ขั้นสั้นๆ ในหน้าเดียว → ส่งคำขอ → รอ Central Admin อนุมัติ */
+function registerPage(st) {
+  app.innerHTML = `<form id="rf" class="card" style="display:grid;gap:12px" novalidate><h2>ลงทะเบียนผู้ใช้งาน</h2>
+      <ol class="sflow mini"><li class="cur"><span class="dot">1</span><div><b>กรอกข้อมูล</b></div></li><li><span class="dot">2</span><div><b>Central Admin ตรวจสอบ</b></div></li><li><span class="dot">3</span><div><b>รับรหัสเข้าใช้</b></div></li></ol>
+      <label>รหัสพนักงาน<input id="rCode" maxlength="30" autocomplete="username" required></label>
+      <label>ชื่อ-นามสกุล<input id="rName" maxlength="200" autocomplete="name" placeholder="เช่น นายสมชาย ใจดี" required></label>
+      <label>เบอร์มือถือ (ใช้รับรหัสเข้าใช้)<input id="rPhone" maxlength="12" inputmode="tel" autocomplete="tel" placeholder="08xxxxxxxx" required></label>
+      <label>หน่วยงาน/สังกัด<input id="rUnit" maxlength="200" placeholder="เช่น สำนักงานธนารักษ์พื้นที่ขอนแก่น" required></label>
+      <label>ตำแหน่ง (ถ้ามี)<input id="rPos" maxlength="150"></label>
+      <label>จังหวัด<select id="rProv" required><option value="">— เลือกจังหวัด —</option>${(st.provinces || []).map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label>
+      <input id="rWeb" name="website" tabindex="-1" autocomplete="off" style="position:absolute;left:-9999px" aria-hidden="true">
+      <label class="chk"><input type="checkbox" id="rOk"> ข้อมูลข้างต้นเป็นความจริง และยินยอมให้ใช้ข้อมูลนี้เพื่อติดต่อเรื่องแจ้งซ่อม</label>
+      <div id="err" class="err" role="alert"></div><button type="submit" class="primary">ส่งคำขอลงทะเบียน</button>
+      <button type="button" id="back">กลับไปหน้าเข้าสู่ระบบ</button></form>`;
+  document.getElementById('back').addEventListener('click', () => loginPage());
+  document.getElementById('rCode').focus();
+  document.getElementById('rf').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const v = (id) => document.getElementById(id).value.trim();
+    const btn = ev.submitter; btn.disabled = true;
+    try {
+      const d = await call('/register', { employeeCode: v('rCode'), fullName: v('rName'), phone: v('rPhone'), unit: v('rUnit'), position: v('rPos'),
+        provinceId: Number(v('rProv')) || null, consent: document.getElementById('rOk').checked, website: v('rWeb') });
+      app.innerHTML = `<section class="card okbox"><h2>ส่งคำขอแล้ว</h2>
+        <ol class="sflow mini"><li class="done"><span class="dot">✓</span><div><b>กรอกข้อมูล</b></div></li><li class="cur"><span class="dot">2</span><div><b>Central Admin ตรวจสอบ</b></div></li><li><span class="dot">3</span><div><b>รับรหัสเข้าใช้</b></div></li></ol>
+        <p>${esc(d.message)}</p><p class="muted">เมื่อได้รับรหัสเข้าใช้ 8 ตัว ให้กลับมาที่หน้านี้ แล้วเข้าสู่ระบบด้วยรหัสพนักงานและรหัสเข้าใช้</p>
+        <button type="button" class="primary" id="back">ไปหน้าเข้าสู่ระบบ</button></section>`;
+      document.getElementById('back').addEventListener('click', () => loginPage());
+    } catch (e) { document.getElementById('err').textContent = e.message; btn.disabled = false; }
   });
 }
 
