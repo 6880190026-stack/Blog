@@ -3,6 +3,7 @@
 //   TEST_DATABASE_URL=postgres://... npm test   (ล้างตารางทั้งหมดในฐานทดสอบ)
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { listen, smsBox, setConfig } from './_server.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -52,9 +53,7 @@ if (!process.env.TEST_DATABASE_URL) {
     await migrate();
     await store.init();
     await bootstrapAdmin();
-    server = createApp().listen(0);
-    await new Promise((r) => server.once('listening', r));
-    base = `http://127.0.0.1:${server.address().port}`;
+    ({ server, base } = await listen(createApp));
     assert.equal((await admin.login('admin', 'Admin-12345!')).status, 200);
     await admin.call('POST', '/api/users', { username: 'aud1', password: 'Password-123', role: 'auditor' });
     await admin.call('POST', '/api/users', { username: 'op1', password: 'Password-123', role: 'operator' });
@@ -103,7 +102,7 @@ if (!process.env.TEST_DATABASE_URL) {
   });
 
   test('AA-02: ผู้ดูแลต้องตั้ง MFA ครั้งแรก ใส่รหัส 6 หลัก ใช้รหัสสำรองได้ครั้งเดียว และ Central Admin รีเซ็ตได้', async () => {
-    config.mfaRoles = ['admin'];
+    await setConfig(config, { mfaRoles: ['admin'] });
     try {
       const u = client();
       let r = await u.login('adm2', 'Password-123');
@@ -153,7 +152,7 @@ if (!process.env.TEST_DATABASE_URL) {
       assert.equal((await admin.call('PATCH', `/api/users/${row.id}`, { mfa_reset: true })).status, 200);
       assert.equal((await v.call('GET', '/api/auth/me')).status, 401);
       assert.equal((await client().login('adm2', 'Password-123')).body.mfa, 'enroll');
-    } finally { config.mfaRoles = []; }
+    } finally { await setConfig(config, { mfaRoles: [] }); }
   });
 
   test('AA-03/04: ตัวนับรหัสผิดอยู่ในฐานข้อมูล ครบ 10 ครั้งล็อกและบันทึก login_locked', async () => {

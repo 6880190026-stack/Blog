@@ -2,6 +2,7 @@
 //   TEST_DATABASE_URL=postgres://... npm test
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { listen, smsBox, setConfig } from './_server.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -50,16 +51,14 @@ if (!process.env.TEST_DATABASE_URL) {
     const fd = new FormData(); fd.append('file', new Blob([Buffer.from(await wb.xlsx.writeBuffer())]), 'staff.xlsx');
     return fd;
   };
-  const lastOtp = () => smsOutbox.at(-1)?.message.match(/OTP (\d{6})/)?.[1];
+  const lastOtp = async () => (await smsBox(smsOutbox)).at(-1)?.message.match(/OTP (\d{6})/)?.[1];
 
   before(async () => {
     await pool.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public;');
     await migrate();
     await store.init();
     await bootstrapAdmin();
-    server = createApp().listen(0);
-    await new Promise((r) => server.once('listening', r));
-    base = `http://127.0.0.1:${server.address().port}`;
+    ({ server, base } = await listen(createApp));
     assert.equal((await admin.login('admin', 'Admin-12345!')).status, 200);
     await admin.call('POST', '/api/users', { username: 'op1', password: 'Password-123', role: 'operator' });
     await op.login('op1', 'Password-123');
@@ -92,26 +91,26 @@ if (!process.env.TEST_DATABASE_URL) {
   });
 
   test('OTP: รหัสที่ไม่มีอยู่ตอบเหมือนกันและไม่ส่ง SMS · รหัสถูกส่ง SMS ไปเบอร์ที่ลงทะเบียน', async () => {
-    const n0 = smsOutbox.length;
+    const n0 = (await smsBox(smsOutbox)).length;
     const a = await other.call('POST', `${P}/otp`, { employeeCode: 'NOPE99' });
     assert.equal(a.status, 200);
-    assert.equal(smsOutbox.length, n0, 'ไม่ส่ง SMS ให้รหัสที่ไม่มี');
+    assert.equal((await smsBox(smsOutbox)).length, n0, 'ไม่ส่ง SMS ให้รหัสที่ไม่มี');
     const b = await staff.call('POST', `${P}/otp`, { employeeCode: 'e001' });
     assert.equal(b.status, 200);
     assert.equal(b.body.data.message, a.body.data.message, 'ข้อความเหมือนกัน ไม่บอกว่ารหัสมีอยู่');
-    assert.equal(smsOutbox.at(-1).to, '0812345678');
-    assert.match(lastOtp(), /^\d{6}$/);
+    assert.equal((await smsBox(smsOutbox)).at(-1).to, '0812345678');
+    assert.match(await lastOtp(), /^\d{6}$/);
   });
 
   test('ยืนยัน OTP: ผิด 5 ครั้งรหัสนั้นใช้ไม่ได้ · ขอใหม่แล้วเข้าได้ · ใช้ซ้ำไม่ได้', async () => {
-    const otp = lastOtp();
+    const otp = await lastOtp();
     for (let i = 0; i < 5; i++) assert.equal((await staff.call('POST', `${P}/verify`, { employeeCode: 'E001', otp: otp === '000000' ? '111111' : '000000' })).status, 401);
     assert.equal((await staff.call('POST', `${P}/verify`, { employeeCode: 'E001', otp })).status, 401, 'ผิดครบ 5 ครั้งแล้ว รหัสเดิมใช้ไม่ได้');
     await staff.call('POST', `${P}/otp`, { employeeCode: 'E001' });
-    const r = await staff.call('POST', `${P}/verify`, { employeeCode: 'E001', otp: lastOtp() });
+    const r = await staff.call('POST', `${P}/verify`, { employeeCode: 'E001', otp: await lastOtp() });
     assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.match(r.setCookie, /sats_staff=.*HttpOnly/i);
-    assert.equal((await other.call('POST', `${P}/verify`, { employeeCode: 'E001', otp: lastOtp() })).status, 401, 'OTP ใช้ได้ครั้งเดียว');
+    assert.equal((await other.call('POST', `${P}/verify`, { employeeCode: 'E001', otp: await lastOtp() })).status, 401, 'OTP ใช้ได้ครั้งเดียว');
   });
 
   test('หน้าของฉัน: เห็นเฉพาะเครื่องและ License ของตัวเอง ไม่มีบัญชี License', async () => {
@@ -211,11 +210,11 @@ if (!process.env.TEST_DATABASE_URL) {
     assert.equal((await staff.call('GET', `${P}/me`)).status, 401);
     const s2 = client();
     await s2.call('POST', `${P}/otp`, { employeeCode: 'E002' });
-    assert.equal((await s2.call('POST', `${P}/verify`, { employeeCode: 'E002', otp: lastOtp() })).status, 200);
+    assert.equal((await s2.call('POST', `${P}/verify`, { employeeCode: 'E002', otp: await lastOtp() })).status, 200);
     assert.equal((await admin.call('PATCH', `${V}/staff/${ref.e2}`, { active: false })).status, 200);
     assert.equal((await s2.call('GET', `${P}/me`)).status, 401);
-    const n0 = smsOutbox.length;
+    const n0 = (await smsBox(smsOutbox)).length;
     for (let i = 0; i < 3; i++) await client().call('POST', `${P}/otp`, { employeeCode: 'E001' });
-    assert.ok(smsOutbox.length - n0 <= 1, 'ต่อเจ้าหน้าที่ส่งได้ไม่เกิน 3 ครั้งต่อ 15 นาที');
+    assert.ok((await smsBox(smsOutbox)).length - n0 <= 1, 'ต่อเจ้าหน้าที่ส่งได้ไม่เกิน 3 ครั้งต่อ 15 นาที');
   });
 }

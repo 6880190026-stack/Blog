@@ -3,6 +3,7 @@
 // ฐานข้อมูลที่ใช้ทดสอบจะถูกล้างตารางทั้งหมด ห้ามชี้ไปที่ฐานข้อมูลใช้งานจริง
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { listen, smsBox, setConfig } from './_server.js';
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -68,9 +69,7 @@ if (!process.env.TEST_DATABASE_URL) {
     await migrate();
     await store.init();
     await bootstrapAdmin();
-    server = createApp().listen(0);
-    await new Promise((r) => server.once('listening', r));
-    base = `http://127.0.0.1:${server.address().port}`;
+    ({ server, base } = await listen(createApp));
     // Gateway ปลอม: ตอบ ping และบันทึกว่าได้รับอะไร
     gw = http.createServer((req, res) => {
       let body = '';

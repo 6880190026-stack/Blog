@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SATS (Smart Asset Tracking System) กรมธนารักษ์ — เซิร์ฟเวอร์ฉบับ Java
+     แปลงจากฉบับ Node.js (cctv-3d/server) ใช้ฐานข้อมูล PostgreSQL และหน้าเว็บ (server/public) ชุดเดียวกัน
+     build:  mvn -q package   →  target/sats-server.jar   run:  java -jar target/sats-server.jar -->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>3.3.5</version>
+    <relativePath/>
+  </parent>
+  <groupId>th.go.treasury</groupId>
+  <artifactId>sats-server</artifactId>
+  <version>1.0.0</version>
+  <name>SATS Server (Java)</name>
+  <properties>
+    <java.version>21</java.version>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+  </properties>
+  <dependencies>
+    <!-- เว็บเซิร์ฟเวอร์ (Tomcat ฝังในตัว) + Jackson -->
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency>
+    <!-- ฐานข้อมูล: HikariCP + PostgreSQL JDBC -->
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-jdbc</artifactId></dependency>
+    <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId></dependency>
+    <!-- Cloud SQL ผ่าน unix socket (/cloudsql/...) บน Cloud Run -->
+    <dependency><groupId>com.kohlschutter.junixsocket</groupId><artifactId>junixsocket-core</artifactId><version>2.10.1</version><type>pom</type></dependency>
+    <!-- Excel (แทน exceljs) / Word (แทน docx) -->
+    <dependency><groupId>org.apache.poi</groupId><artifactId>poi-ooxml</artifactId><version>5.3.0</version></dependency>
+    <!-- PDF (แทน pdfkit) -->
+    <dependency><groupId>com.github.librepdf</groupId><artifactId>openpdf</artifactId><version>2.0.3</version></dependency>
+    <!-- QR code (แทน qrcode) -->
+    <dependency><groupId>com.google.zxing</groupId><artifactId>core</artifactId><version>3.5.3</version></dependency>
+    <!-- scrypt สำหรับรหัสผ่าน (รูปแบบเดียวกับ Node crypto.scrypt) -->
+    <dependency><groupId>org.bouncycastle</groupId><artifactId>bcprov-jdk18on</artifactId><version>1.78.1</version></dependency>
+    <!-- ถังเก็บไฟล์ -->
+    <dependency><groupId>com.google.cloud</groupId><artifactId>google-cloud-storage</artifactId><version>2.43.1</version></dependency>
+    <dependency><groupId>software.amazon.awssdk</groupId><artifactId>s3</artifactId><version>2.28.16</version></dependency>
+  </dependencies>
+  <build>
+    <finalName>sats-server</finalName>
+    <plugins>
+      <plugin><groupId>org.springframework.boot</groupId><artifactId>spring-boot-maven-plugin</artifactId></plugin>
+    </plugins>
+  </build>
+</project>

@@ -2,6 +2,7 @@
 //   TEST_DATABASE_URL=postgres://... npm test   (ล้างตารางทั้งหมดในฐานทดสอบ)
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { listen, smsBox, setConfig } from './_server.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -46,9 +47,7 @@ if (!process.env.TEST_DATABASE_URL) {
     await migrate();
     await store.init();
     await bootstrapAdmin();
-    server = createApp().listen(0);
-    await new Promise((r) => server.once('listening', r));
-    base = `http://127.0.0.1:${server.address().port}`;
+    ({ server, base } = await listen(createApp));
     await admin.login('admin', 'Admin-12345!');
     const prov = (await pool.query("SELECT id FROM provinces WHERE name='กระบี่'")).rows[0].id;
     await admin.call('POST', '/api/users', { username: 'padm', password: 'Password-123', role: 'admin', province_ids: [prov] });

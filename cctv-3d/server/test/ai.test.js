@@ -3,6 +3,7 @@
 //   TEST_DATABASE_URL=postgres://... npm test
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { listen, smsBox, setConfig } from './_server.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -108,9 +109,7 @@ if (!process.env.TEST_DATABASE_URL) {
     await migrate();
     await store.init();
     await bootstrapAdmin();
-    server = createApp().listen(0);
-    await new Promise((r) => server.once('listening', r));
-    base = `http://127.0.0.1:${server.address().port}`;
+    ({ server, base } = await listen(createApp));
     assert.equal((await admin.login('admin', 'Admin-12345!')).status, 200);
     await admin.call('POST', '/api/users', { username: 'op1', password: 'Password-123', role: 'operator' });
     assert.equal((await op.login('op1', 'Password-123')).status, 200);
