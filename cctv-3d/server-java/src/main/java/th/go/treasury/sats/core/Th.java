@@ -31,6 +31,15 @@ public final class Th {
     ZonedDateTime z = t.atZone(BKK);
     return fmtDate(t) + " " + p2(z.getHour()) + ":" + p2(z.getMinute());
   }
+  /** แบบ toLocaleString('th-TH', {timeZone:'Asia/Bangkok'}) เช่น 30/12/2569 10:28:44 */
+  public static String fmtFull(Object d) {
+    if (d == null) return "";
+    Instant t = d instanceof Instant i ? i : Instant.parse(d.toString());
+    ZonedDateTime z = t.atZone(BKK);
+    return z.getDayOfMonth() + "/" + z.getMonthValue() + "/" + (z.getYear() + 543) + " " + p2(z.getHour()) + ":" + p2(z.getMinute()) + ":" + p2(z.getSecond());
+  }
+  /** วันที่วันนี้ตามเวลาไทย YYYY-MM-DD */
+  public static String today() { return Instant.now().atZone(BKK).toLocalDate().toString(); }
   /** วันที่ ISO (YYYY-MM-DD) ตามเวลาไทย */
   public static String isoDay(Instant t) { return t.atZone(BKK).toLocalDate().toString(); }
 }
