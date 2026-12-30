@@ -35,7 +35,7 @@ public final class Ops {
 
   /** ครุภัณฑ์ที่มี IP ในสถานที่ที่เชื่อมกับอาคารนี้ (ใช้ตรวจพร้อม RE-PING) */
   public static List<Row> siteAssetDevices(Object siteId) {
-    return Db.q(SITE_LOCS + """
+    return Db.q(SITE_LOCS + " " + """
          SELECT e.equipment_id, e.asset_tag, e.pos_floor, e.point_code,
           (SELECT identifier_value FROM equipment_identifiers i WHERE i.equipment_id=e.equipment_id AND i.identifier_type='IP'
              ORDER BY is_primary DESC LIMIT 1) AS ip

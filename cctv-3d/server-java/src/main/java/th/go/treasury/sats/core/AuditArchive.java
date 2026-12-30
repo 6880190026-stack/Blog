@@ -36,7 +36,7 @@ public final class AuditArchive {
               WHEN coalesce(lh, '') <> prev_hash THEN 'ลำดับขาดหาย (แถวก่อนหน้าถูกลบหรือแทรก)'
               ELSE 'ลำดับ chain_seq ไม่ต่อเนื่อง' END AS reason
             FROM c WHERE hash <> calc OR coalesce(lh, '') <> prev_hash OR (ls IS NOT NULL AND chain_seq <> ls + 1) OR (ls IS NULL AND chain_seq <> 1)
-            ORDER BY chain_seq LIMIT """ + limit + ") x) AS broken").first();
+            ORDER BY chain_seq LIMIT """ + " " + limit + ") x) AS broken").first();
     List<Object> broken = r.list("broken");
     return Json.o("ok", broken.isEmpty(), "total", r.get("total"), "broken", broken, "checkedAt", Instant.now());
   }
@@ -51,7 +51,7 @@ public final class AuditArchive {
         List<Row> rows = c.query("""
             SELECT * FROM audit_log WHERE chain_seq > $1
               AND at < (date_trunc('day', $2::timestamptz AT TIME ZONE 'Asia/Bangkok') AT TIME ZONE 'Asia/Bangkok')
-            ORDER BY chain_seq LIMIT """ + BATCH, last, now).rows();
+            ORDER BY chain_seq LIMIT """ + " " + BATCH, last, now).rows();
         if (rows.isEmpty()) return 0;
         long lastN = Long.parseLong(last);
         int end = 0;

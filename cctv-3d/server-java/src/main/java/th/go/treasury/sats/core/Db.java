@@ -229,7 +229,7 @@ public final class Db {
 
   static Object read(ResultSet rs, int i, String type) throws SQLException {
     switch (type) {
-      case "int2", "int4", "oid" -> { int v = rs.getInt(i); return rs.wasNull() ? null : v; }
+      case "int2", "int4", "oid", "serial", "smallserial", "serial4", "serial2" -> { int v = rs.getInt(i); return rs.wasNull() ? null : v; }
       case "float4", "float8" -> { double v = rs.getDouble(i); return rs.wasNull() ? null : v; }
       case "bool" -> { boolean v = rs.getBoolean(i); return rs.wasNull() ? null : v; }
       case "json", "jsonb" -> { String s = rs.getString(i); return s == null ? null : Json.parse(s); }
@@ -257,6 +257,9 @@ public final class Db {
         if (v instanceof java.math.BigDecimal bd) return bd.toPlainString();
         if (v instanceof Long l) return l.toString(); // int8 → ข้อความ (เหมือน node-pg)
         if (v instanceof java.util.UUID u) return u.toString();
+        if (v instanceof Integer || v instanceof Double || v instanceof Boolean) return v;
+        if (v instanceof Short sh) return sh.intValue();
+        if (v instanceof Float fl) return fl.doubleValue();
         return v instanceof String ? v : rs.getString(i);
       }
     }
